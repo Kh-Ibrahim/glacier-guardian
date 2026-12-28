@@ -1,6 +1,6 @@
 /**
  * board.c - STM32F746G-DISCO set-up: 216 MHz clock, caches, SDRAM,
- * LCD, touch panel, button, LED and serial port.
+ * LCD, touch panel, button, LED, sound and serial port.
  *
  * SDRAM layout (8 MB from 0xC0000000):
  *   0xC0000000  frame buffer 0   480 x 272 x 16 bit
@@ -11,7 +11,9 @@
 
 #include <string.h>
 #include "app_tasks.h"
+#include "sound.h"
 #include "stm32746g_discovery.h"
+#include "stm32746g_discovery_audio.h"
 #include "stm32746g_discovery_lcd.h"
 #include "stm32746g_discovery_ts.h"
 
@@ -20,8 +22,13 @@
 #define FB_BYTES    (480u * 272u * 2u)
 
 extern LTDC_HandleTypeDef hLtdcHandler;     /* owned by the ST BSP */
+extern SAI_HandleTypeDef haudio_out_sai;
 static UART_HandleTypeDef uart;
 static bool touch_ok;
+static bool sound_ok;
+/* 32-byte alignment: one data cache line */
+static int16_t sound[2 * 2 * SOUND_FRAMES] __attribute__((aligned(32)));
+static volatile int free_half;
 static volatile uint32_t next_buffer;       /* 0 = nothing to swap */
 
 static void Fail(void)
@@ -113,6 +120,12 @@ void Board_Init(void)
 
     touch_ok = BSP_TS_Init(480, 272) == TS_OK;
     Board_Print(touch_ok ? "touch: ok\r\n" : "touch: NOT FOUND\r\n");
+
+    /* hold the blue button during a reset to start without sound */
+    if (!Board_ButtonPressed())
+        sound_ok = BSP_AUDIO_OUT_Init(OUTPUT_DEVICE_HEADPHONE, 65,
+                                      SOUND_RATE) == AUDIO_OK;
+    Board_Print(sound_ok ? "sound: ok\r\n" : "sound: off\r\n");
 }
 
 uint16_t *Board_FrameBuffer(int i) { return (uint16_t *)FB_ADDR(i); }
@@ -142,6 +155,45 @@ void HAL_LTDC_LineEventCallback(LTDC_HandleTypeDef *ltdc)
         App_VSyncFromISR();
     }
     HAL_LTDC_ProgramLineEvent(ltdc, 284);        /* arm it again */
+}
+
+/* ---- Sound: DMA2 plays the buffer in a circle through SAI2 and
+ * the WM8994 codec, and interrupts after each half ---- */
+
+void Board_StartSound(void)
+{
+    if (!sound_ok) return;
+    BSP_AUDIO_OUT_SetAudioFrameSlot(CODEC_AUDIOFRAME_SLOT_02);
+    HAL_NVIC_SetPriority(AUDIO_OUT_SAIx_DMAx_IRQ, 7, 0);
+    BSP_AUDIO_OUT_Play((uint16_t *)sound, sizeof sound);
+}
+
+int16_t *Board_SoundHalf(void)
+{
+    return sound + free_half * 2 * SOUND_FRAMES;
+}
+
+/* move new samples from the data cache to RAM, where DMA reads */
+void Board_SoundReady(int16_t *half)
+{
+    SCB_CleanDCache_by_Addr((uint32_t *)half, sizeof sound / 2);
+}
+
+void AUDIO_OUT_SAIx_DMAx_IRQHandler(void)
+{
+    HAL_DMA_IRQHandler(haudio_out_sai.hdmatx);
+}
+
+void BSP_AUDIO_OUT_HalfTransfer_CallBack(void)
+{
+    free_half = 0;
+    App_SoundFromISR();
+}
+
+void BSP_AUDIO_OUT_TransferComplete_CallBack(void)
+{
+    free_half = 1;
+    App_SoundFromISR();
 }
 
 /* ---- Inputs and outputs ---- */

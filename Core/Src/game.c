@@ -5,6 +5,8 @@
  * world by dt seconds, applies the player's input and settles the
  * three budgets: battery, photo memory and hull. Between two orbits
  * the player picks one upgrade, so every mission plays differently.
+ * plan_orbit() spreads the special events over an orbit, so that the
+ * player never has to handle two of them at the same time.
  */
 #include "game.h"
 
@@ -20,6 +22,12 @@
 #define LINK_RANGE    85.0f   /* px from the ground station      */
 #define LINK_TIME     0.45f   /* seconds to send one photo       */
 #define EVENT_TIME    1.3f    /* seconds a message stays visible */
+#define FACT_TIME     5.0f    /* seconds an album line is shown  */
+#define NEVER         1e9f    /* place that is never reached     */
+#define LAKE_TO_LINK  450.0f  /* px from a lake to its station   */
+#define WATCHDOG_TIME 9.0f    /* seconds to type the reset keys  */
+#define BOSS_REACH    36.0f   /* collision circle of the stage   */
+#define BOSS_Y        72.0f
 
 /* ---- Small helpers ------------------------------------------ */
 
@@ -48,6 +56,17 @@ static void set_event(Game_t *g, GameEvent_t ev, int val)
     g->event = ev;
     g->event_val = val;
     g->event_timer = EVENT_TIME;
+    g->event_count++;
+}
+
+/* start a visual effect in the oldest slot */
+static void add_fx(Game_t *g, FxKind_t kind, float x, float y,
+                   int val)
+{
+    Fx_t *f = &g->fx[0];
+    for (int i = 1; i < MAX_FX; i++)
+        if (g->fx[i].left < f->left) f = &g->fx[i];
+    *f = (Fx_t){kind, x, y, 1.0f, val};
 }
 
 static void end_mission(Game_t *g, EndCause_t cause)
@@ -77,16 +96,39 @@ int Game_PhotoPoints(float distance, float radius)
     return 0;
 }
 
+/* a better lens also keeps the picture sharp for longer */
+bool Game_InFocus(const Game_t *g)
+{
+    return g->focus >= FOCUS_FROM &&
+           g->focus <= FOCUS_TO + 0.05f * g->level[UP_LENS];
+}
+
 /* ---- Missions and upgrades ---------------------------------- */
+
+/* choose where the special events of this orbit take place */
+static void plan_orbit(Game_t *g)
+{
+    float start = ORBIT_LEN * (float)(g->orbit - 1);
+    bool boss = g->orbit % 3 == 0;        /* every third orbit   */
+
+    g->next_boss_w = boss ? start + 600.0f : NEVER;
+    g->next_lake_w = !boss && g->orbit > 1 ? start + 300.0f : NEVER;
+    g->next_flare_w = !boss && g->orbit > 1 ? start + 1150.0f : NEVER;
+    if (g->orbit < 3) g->next_fault_w = NEVER;
+    else g->next_fault_w = start + (boss ? 200.0f : 760.0f);
+    g->named_due = true;
+}
 
 static void new_mission(Game_t *g)
 {
-    static const int first[MI_COUNT] = {4, 2, 100, 2};
-    static const int step[MI_COUNT]  = {1, 1, 50, 1};
+    static const int first[MI_COUNT] = {4, 2, 100, 2, 1, 1};
+    static const int step[MI_COUNT]  = {1, 1, 50, 1, 0, 0};
 
-    /* the first orbit always teaches the basic loop */
-    g->mission = g->orbit == 1 ? MI_SEND
-                               : (MissionType_t)(rnd(g) % MI_COUNT);
+    /* the first orbits teach the basic loop and the rescue */
+    if (g->orbit == 1) g->mission = MI_SEND;
+    else if (g->orbit == 2) g->mission = MI_RESCUE;
+    else if (g->orbit % 3 == 0) g->mission = MI_BOSS;
+    else g->mission = (MissionType_t)(rnd(g) % MI_BOSS);
     g->goal = first[g->mission] + step[g->mission] * (g->orbit - 1);
     g->done = 0;
 }
@@ -130,6 +172,8 @@ static void apply_upgrade(Game_t *g, Upgrade_t up)
         g->hull = HULL_MAX;
         g->battery = 100.0f;
     }
+    if (g->hull < HULL_MAX) g->hull++;    /* a small repair      */
+    plan_orbit(g);
     new_mission(g);
     g->screen = GS_PLAY;
     g->time = 0.0f;
@@ -152,41 +196,104 @@ void Game_Init(Game_t *g, uint32_t seed)
 
 void Game_Start(Game_t *g)
 {
-    int best = g->best;            /* these two survive a restart */
-    uint32_t rng = g->rng;
+    int best = g->best;            /* these survive a restart */
+    uint8_t album = g->album;
+    uint32_t rng = g->rng, count = g->event_count;
 
     Game_Init(g, rng);
     g->best = best;
+    g->album = album;
+    g->event_count = count;
     g->battery = 80.0f;
     g->next_glacier_w = SAT_Y + 40.0f;
     g->next_station_w = 620.0f;
-    g->next_flare_w = 500.0f;
     g->next_debris_t = 3.0f;
     g->next_pickup_t = 9.0f;
+    plan_orbit(g);
     new_mission(g);
     g->screen = GS_PLAY;
 }
 
 /* ---- World: new objects, movement, removal ------------------ */
 
+/* put a glacier (or a lake) in a free slot */
+static Glacier_t *add_glacier(Game_t *g, float w)
+{
+    for (int i = 0; i < MAX_GLACIERS; i++) {
+        Glacier_t *gl = &g->glacier[i];
+        if (gl->active) continue;
+        *gl = (Glacier_t){.active = true, .name = -1, .w = w};
+        gl->x = rnd_range(g, 55, PLAY_W - 55);
+        /* glaciers melt: they get smaller every orbit */
+        gl->r = 34.0f - 3.0f * (float)(g->orbit - 1);
+        if (gl->r < 20.0f) gl->r = 20.0f;
+        gl->seed = rnd(g);
+        return gl;
+    }
+    return NULL;
+}
+
+/* one glacier in each orbit is a real one, new ones first */
+static void name_glacier(Game_t *g, Glacier_t *gl)
+{
+    int n = (int)(rnd(g) % NAMED_COUNT);
+    for (int i = 0; i < NAMED_COUNT && (g->album >> n & 1); i++)
+        n = (n + 1) % NAMED_COUNT;
+    gl->name = (int8_t)n;
+    gl->urgent = false;
+    gl->r += 4.0f;
+    g->named_due = false;
+}
+
+/* the lake, and a station that can be reached just in time */
+static void start_flood(Game_t *g)
+{
+    float w = g->next_lake_w;
+    Glacier_t *gl = add_glacier(g, w);
+    g->next_lake_w = NEVER;
+    if (!gl) return;
+    gl->lake = true;
+    gl->r = 34.0f;
+    g->next_glacier_w = w + 130.0f;
+    g->next_station_w = w + LAKE_TO_LINK;
+    float speed = 40.0f + 4.0f * (float)(g->orbit - 1);
+    g->flood = (Flood_t){.active = true};
+    g->flood.total = (w + LAKE_TO_LINK + 60.0f - g->dist) /
+                     clampf(speed, 40.0f, 80.0f);
+    g->flood.left = g->flood.total;
+    set_event(g, EV_LAKE, 0);
+}
+
+static Debris_t *add_debris(Game_t *g, float x, float y)
+{
+    for (int i = 0; i < MAX_DEBRIS; i++) {
+        Debris_t *d = &g->debris[i];
+        if (d->active) continue;
+        *d = (Debris_t){.active = true, .x = x, .y = y};
+        d->r = rnd_range(g, 6, 11);
+        return d;
+    }
+    return NULL;
+}
+
 static void spawn_objects(Game_t *g, float dt)
 {
     float horizon = g->dist + SAT_Y + 40.0f; /* just off the top */
 
+    if (horizon >= g->next_lake_w) start_flood(g);
+
     if (horizon >= g->next_glacier_w) {
-        for (int i = 0; i < MAX_GLACIERS; i++) {
-            Glacier_t *gl = &g->glacier[i];
-            if (gl->active) continue;
-            gl->active = true;
-            gl->taken = false;
+        float w = g->next_glacier_w;
+        /* keep the ground around a lake free */
+        Glacier_t *gl = NULL;
+        if (fabsf(w - g->next_lake_w) > 90.0f)
+            gl = add_glacier(g, w);
+        if (gl) {
             gl->urgent = rnd(g) % 4 == 0;
-            gl->x = rnd_range(g, 55, PLAY_W - 55);
-            gl->w = g->next_glacier_w;
-            /* glaciers melt: they get smaller every orbit */
-            gl->r = 34.0f - 3.0f * (float)(g->orbit - 1);
-            if (gl->r < 18.0f) gl->r = 18.0f;
-            gl->seed = rnd(g);
-            break;
+            float p = fmodf(w, ORBIT_LEN);
+            if (g->named_due && p > 150.0f && p < DAY_LEN - 60.0f &&
+                (p > 550.0f || rnd(g) % 3 == 0))
+                name_glacier(g, gl);
         }
         g->next_glacier_w += rnd_range(g, 120, 190);
     }
@@ -198,19 +305,15 @@ static void spawn_objects(Game_t *g, float dt)
         g->next_station_w += rnd_range(g, 600, 800);
     }
 
-    g->next_debris_t -= dt;
+    /* no new debris while the player fixes the computer, and the
+       rocket stage throws its own */
+    if (!g->fault && !g->boss.active) g->next_debris_t -= dt;
     if (g->next_debris_t <= 0.0f) {
-        for (int i = 0; i < MAX_DEBRIS; i++) {
-            Debris_t *d = &g->debris[i];
-            if (d->active) continue;
-            d->active = true;
-            d->x = rnd_range(g, 20, PLAY_W - 20);
-            d->y = -15.0f;
+        Debris_t *d = add_debris(g, rnd_range(g, 20, PLAY_W - 20),
+                                 -15.0f);
+        if (d) {
             d->vx = rnd_range(g, -25, 25);
-            d->vy = rnd_range(g, 75, 115) + 8.0f * g->orbit;
-            d->r = rnd_range(g, 6, 11);
-            d->rot = 0.0f;
-            break;
+            d->vy = rnd_range(g, 75, 115) + 8.0f * (float)g->orbit;
         }
         /* debris becomes denser with every orbit */
         float gap = 2.4f / (1.0f + 0.22f * (float)(g->orbit - 1));
@@ -235,6 +338,10 @@ static void move_world(Game_t *g, float dt)
     int orbit = 1 + (int)(g->dist / ORBIT_LEN);
     if (orbit != g->orbit) {
         g->orbit = orbit;
+        g->boss.active = g->flood.active = false;
+        g->flare_warn = g->flare = 0.0f;
+        g->fault = FT_NONE;
+        g->focus = 0.0f;
         offer_upgrades(g);
     }
 
@@ -255,7 +362,7 @@ static void move_world(Game_t *g, float dt)
         d->rot += 2.5f * dt;
         if (d->x < 10 || d->x > PLAY_W - 10) d->vx = -d->vx;
         d->x = clampf(d->x, 10, PLAY_W - 10);
-        if (d->y > PLAY_H + 15) d->active = false;
+        if (d->y > PLAY_H + 15 || d->y < -40) d->active = false;
     }
 
     if (g->pickup.active) {
@@ -270,10 +377,14 @@ static void steer(Game_t *g, const GameInput_t *in, float dt)
 {
     g->sat_dir = 0.0f;
     if (!in->steer) return;
+    /* a finger on the reset keys does not steer */
+    if (g->fault && in->target_y >= KEY_Y) return;
 
     float speed = SAT_SPEED + 40.0f * g->level[UP_ENGINE];
     if (g->safe_mode) speed *= 0.5f;
-    float diff = in->target_x - g->sat_x;
+    float target = in->target_x;
+    if (g->fault == FT_STEER) target = PLAY_W - target;
+    float diff = target - g->sat_x;
     if (fabsf(diff) < 3.0f) return;       /* close enough */
 
     g->sat_dir = diff > 0 ? 1.0f : -1.0f;
@@ -282,21 +393,45 @@ static void steer(Game_t *g, const GameInput_t *in, float dt)
                       PLAY_W - SAT_MARGIN);
 }
 
-static void take_photo(Game_t *g)
+/* can the camera work now? If not, tell the player why */
+static bool camera_ready(Game_t *g)
 {
-    if (g->safe_mode) {                   /* camera is off */
-        set_event(g, EV_SAFE_ON, 0);
-        return;
+    GameEvent_t why = EV_NONE;
+    bool lake = false;
+    for (int i = 0; i < MAX_GLACIERS; i++) {
+        const Glacier_t *gl = &g->glacier[i];
+        if (gl->active && gl->lake && !gl->taken &&
+            fabsf(gl->w - g->dist) < 60.0f) lake = true;
     }
-    if (g->mem_used >= g->mem_size) {
-        set_event(g, EV_FULL, 0);
-        return;
-    }
-    if (!Game_IsDay(g->dist)) {           /* optical camera */
-        set_event(g, EV_DARK, 0);
-        return;
-    }
+    if (g->safe_mode) why = EV_SAFE_ON;
+    else if (g->fault == FT_CAMERA) why = EV_FAULT;
+    else if (!Game_IsDay(g->dist)) why = EV_DARK;
+    else if (g->mem_used >= g->mem_size && !lake) why = EV_FULL;
+    if (why != EV_NONE) set_event(g, why, g->fault);
+    return why == EV_NONE;
+}
 
+static void photo_lake(Game_t *g, Glacier_t *gl)
+{
+    gl->taken = true;                     /* uses no memory slot */
+    g->flood.warned = true;
+    add_fx(g, FX_BURST, g->sat_x, SAT_Y, 0);
+    set_event(g, EV_WARN, 0);
+}
+
+static void add_to_album(Game_t *g, int name)
+{
+    bool is_new = !(g->album >> name & 1);
+    g->album |= (uint8_t)(1u << name);
+    g->fact = name;
+    g->fact_left = FACT_TIME;
+    int bonus = is_new ? 50 : 20;
+    g->score += bonus;
+    set_event(g, EV_ALBUM, bonus);
+}
+
+static void take_photo(Game_t *g, bool sharp, bool blurred)
+{
     g->battery -= P_PHOTO;
     g->flash = 0.25f;
 
@@ -316,18 +451,49 @@ static void take_photo(Game_t *g)
             hit = gl;
         }
     }
+    if (hit && hit->lake) {
+        photo_lake(g, hit);
+        return;
+    }
+    if (g->mem_used >= g->mem_size) return;
+    /* in focus: always perfect, and 40 if it is centred too */
+    if (hit && sharp) points = points == 30 ? 40 : 30;
+    if (hit && blurred) points = 10;
     /* good photos in a row multiply the points by up to 3 */
     g->combo = points >= 20 ? g->combo + 1 : 0;
-    bool perfect = points == 30;
+    bool perfect = points >= 30;
     if (g->combo > 1) points *= g->combo > 3 ? 3 : g->combo;
     if (hit) {
         hit->taken = true;
         if (hit->urgent) points *= 2;
+        add_fx(g, FX_SCORE, g->sat_x, SAT_Y - 34, points);
     }
     /* a blank photo still costs power and one memory slot */
-    g->mem[g->mem_used++] = (uint8_t)points;
-    set_event(g, hit ? EV_PHOTO : EV_BLANK, points);
+    g->mem[g->mem_used++] = (uint16_t)points;
+    GameEvent_t ev = sharp ? EV_SHARP : EV_PHOTO;
+    if (blurred) ev = EV_BLURRED;
+    set_event(g, hit ? ev : EV_BLANK, points);
     if (perfect) progress(g, MI_PERFECT, 1);
+    if (hit && hit->name >= 0) add_to_album(g, hit->name);
+}
+
+/* a short press takes a photo at once; holding PHOTO starts the
+   focus ring, and letting go inside the green part is perfect */
+static void camera(Game_t *g, const GameInput_t *in, float dt)
+{
+    bool pressed = in->photo && !g->photo_was;
+    g->photo_was = in->photo;
+    if (pressed && camera_ready(g)) {
+        g->focus = dt;
+        return;
+    }
+    if (g->focus <= 0.0f) return;
+    g->focus += dt;
+    bool late = g->focus >= FOCUS_LATE;
+    if (in->photo && !late) return;
+    bool sharp = !late && Game_InFocus(g);
+    g->focus = 0.0f;
+    if (camera_ready(g)) take_photo(g, sharp, late);
 }
 
 static void downlink(Game_t *g, float dt)
@@ -350,7 +516,8 @@ static void downlink(Game_t *g, float dt)
     g->link_timer = 0.0f;
     int points = g->mem[0];
     g->mem_used--;
-    memmove(&g->mem[0], &g->mem[1], (size_t)g->mem_used);
+    memmove(&g->mem[0], &g->mem[1],
+            (size_t)g->mem_used * sizeof(g->mem[0]));
     g->score += points;
     g->photos_sent++;
     set_event(g, EV_SENT, points);
@@ -385,16 +552,174 @@ static void use_shield(Game_t *g)
     g->shield = SHIELD_TIME + 1.0f * g->level[UP_SHIELD];
 }
 
+/* ---- Special events ----------------------------------------- */
+
+/* flood: photograph the lake, then reach a station in time */
+static void update_flood(Game_t *g, float dt)
+{
+    Flood_t *f = &g->flood;
+    if (f->show > 0.0f) f->show -= dt;
+    if (!f->active) return;
+    f->left -= dt;
+
+    if (f->warned && g->station.active) {
+        /* the emergency radio works in safe mode too */
+        float dx = g->station.x - g->sat_x;
+        float dy = g->station.w - g->dist;
+        if (dx * dx + dy * dy < LINK_RANGE * LINK_RANGE) {
+            f->active = false;
+            f->saved = true;
+            f->show = 3.0f;
+            g->villages++;
+            g->score += 150;
+            progress(g, MI_RESCUE, 1);
+            set_event(g, EV_SAVED, 150);
+            return;
+        }
+    }
+    bool missed = false;                  /* lake is behind us   */
+    for (int i = 0; i < MAX_GLACIERS; i++) {
+        const Glacier_t *gl = &g->glacier[i];
+        if (gl->active && gl->lake && !gl->taken &&
+            g->dist - gl->w > 60.0f) missed = true;
+    }
+    if (!missed && f->left > 0.0f) return;
+    f->active = false;
+    f->saved = false;
+    f->show = 3.0f;
+    g->floods++;
+    g->combo = 0;
+    set_event(g, EV_FLOODED, 0);
+}
+
+/* the dead rocket stage tumbles in and throws pieces at us */
+static void update_boss(Game_t *g, float dt)
+{
+    Boss_t *b = &g->boss;
+    if (!b->active) {
+        if (g->dist < g->next_boss_w || g->fault) return;
+        g->next_boss_w = NEVER;
+        int hp = g->orbit < 12 ? 2 + g->orbit / 3 : 6;
+        *b = (Boss_t){.active = true, .x = PLAY_W / 2, .y = -60,
+                      .throw_t = 3.0f,
+                      .hp = hp, .hp_max = hp};
+        set_event(g, EV_BOSS, 0);
+        return;
+    }
+    b->t += dt;
+    b->rot += 0.9f * dt;
+    if (b->hurt > 0.0f) b->hurt -= dt;
+    if (b->y < BOSS_Y) b->y += 55.0f * dt;
+    b->x = PLAY_W / 2 + 115.0f * sinf(b->t * 0.7f);
+
+    b->throw_t -= dt;
+    if (b->throw_t > 0.0f) return;
+    /* the first stage is slow, later ones throw faster */
+    float gap = g->orbit < 9 ? 2.6f - 0.2f * (float)g->orbit : 1.0f;
+    b->throw_t = rnd_range(g, 0.8f * gap, 1.2f * gap);
+    Debris_t *d = add_debris(g, b->x, b->y + 20.0f);
+    if (!d) return;
+    /* aim at the place where the satellite is now */
+    d->vy = 75.0f + 6.0f * (float)g->orbit;
+    d->vx = (g->sat_x - b->x) * d->vy / (SAT_Y - d->y);
+    d->r = 9.0f;
+}
+
+/* pieces thrown back by the shield fly home to the stage */
+static void update_bounced(Game_t *g)
+{
+    Boss_t *b = &g->boss;
+    for (int i = 0; i < MAX_DEBRIS; i++) {
+        Debris_t *d = &g->debris[i];
+        if (!d->active || !d->bounced) continue;
+        if (!b->active) {
+            d->bounced = false;           /* nothing left to hit */
+            d->active = false;
+            continue;
+        }
+        float dx = b->x - d->x, dy = b->y - d->y;
+        float len = sqrtf(dx * dx + dy * dy);
+        if (len > BOSS_REACH) {
+            d->vx = 260.0f * dx / len;
+            d->vy = 260.0f * dy / len;
+            continue;
+        }
+        d->active = false;
+        b->hurt = 0.4f;
+        add_fx(g, FX_BREAK, d->x, d->y, 0);
+        if (--b->hp > 0) {
+            set_event(g, EV_BOSS_HIT, b->hp);
+            continue;
+        }
+        b->active = false;
+        g->bosses++;
+        g->shake = 0.6f;
+        int bonus = 200 + 50 * (g->orbit / 3 - 1);
+        g->score += bonus;
+        g->battery = clampf(g->battery + 30.0f, 0, 100);
+        for (int k = 0; k < 4; k++)
+            add_fx(g, FX_BREAK, b->x + rnd_range(g, -40, 40),
+                   b->y + rnd_range(g, -25, 25), 0);
+        progress(g, MI_BOSS, 1);
+        set_event(g, EV_BOSS_DOWN, bonus);
+    }
+}
+
+/* radiation upsets the computer until the reset keys are typed */
+static void start_fault(Game_t *g)
+{
+    g->next_fault_w = NEVER;
+    g->fault = rnd(g) & 1 ? FT_STEER : FT_CAMERA;
+    g->fault_left = WATCHDOG_TIME;
+    g->code_pos = 0;
+    for (int i = 0; i < CODE_LEN; i++) {
+        g->code[i] = (uint8_t)(rnd(g) % KEY_COUNT);
+        if (i && g->code[i] == g->code[i - 1])
+            g->code[i] = (uint8_t)((g->code[i] + 1) % KEY_COUNT);
+    }
+    g->focus = 0.0f;
+    set_event(g, EV_FAULT, g->fault);
+}
+
+static void update_fault(Game_t *g, const GameInput_t *in, float dt)
+{
+    if (!g->fault) {
+        if (g->dist >= g->next_fault_w && !g->flood.active)
+            start_fault(g);
+        return;
+    }
+    if (in->tap && in->tap_y >= KEY_Y) {
+        for (int i = 0; i < KEY_COUNT; i++) {
+            if (in->tap_x < KEY_X(i) || in->tap_x >= KEY_X(i) + KEY_W)
+                continue;
+            if (i != g->code[g->code_pos]) {
+                g->code_pos = 0;          /* start again */
+                set_event(g, EV_WRONG, 0);
+            } else if (++g->code_pos < CODE_LEN) {
+                set_event(g, EV_KEY, 0);
+            } else {
+                g->fault = FT_NONE;
+                g->score += 40;
+                set_event(g, EV_FIXED, 40);
+                return;
+            }
+        }
+    }
+    g->fault_left -= dt;
+    if (g->fault_left > 0.0f) return;
+    g->fault = FT_NONE;                   /* watchdog restart    */
+    g->battery = clampf(g->battery - 15.0f, 1, 100);
+    set_event(g, EV_WATCHDOG, 0);
+}
+
 /* solar flare: a warning, then damage outside the safe zone */
 static void update_flare(Game_t *g, float dt)
 {
-    if (g->dist >= g->next_flare_w) {
-        g->next_flare_w += ORBIT_LEN;     /* once per orbit ...  */
-        if (g->orbit > 1) {               /* ... from the second */
-            g->flare_warn = FLARE_WARNING;
-            g->flare_x = rnd_range(g, 80, PLAY_W - 80);
-            set_event(g, EV_FLARE, 0);
-        }
+    if (g->dist >= g->next_flare_w && !g->fault) {
+        g->next_flare_w = NEVER;          /* once per orbit      */
+        g->flare_warn = FLARE_WARNING;
+        g->flare_x = rnd_range(g, 80, PLAY_W - 80);
+        set_event(g, EV_FLARE, 0);
     }
     if (g->flare_warn > 0.0f) {
         g->flare_warn -= dt;
@@ -441,19 +766,30 @@ static void check_collisions(Game_t *g, float dt)
 
     for (int i = 0; i < MAX_DEBRIS; i++) {
         Debris_t *d = &g->debris[i];
-        if (!d->active) continue;
+        if (!d->active || d->bounced) continue;
         float reach = d->r + (shielded ? 32.0f : SAT_RADIUS);
         if (!touches(g, d->x, d->y, reach)) continue;
 
-        if (shielded) {                   /* recycled for points */
+        if (shielded && g->boss.y > 20.0f && g->boss.active) {
+            /* back to the sender */
+            d->bounced = true;
+            g->score += 10;
+            g->battery = clampf(g->battery + 5.0f, 0, 100);
+            add_fx(g, FX_BURST, d->x, d->y, 0);
+            set_event(g, EV_BOUNCE, 10);
+            progress(g, MI_RECYCLE, 1);
+        } else if (shielded) {            /* recycled for points */
             d->active = false;
             g->score += 10;
+            add_fx(g, FX_BURST, d->x, d->y, 0);
             set_event(g, EV_RECYCLED, 10);
             progress(g, MI_RECYCLE, 1);
         } else if (g->invuln <= 0.0f) {
             d->active = false;
             g->invuln = 1.5f;
             g->combo = 0;
+            g->shake = 0.4f;
+            add_fx(g, FX_BREAK, d->x, d->y, 0);
             set_event(g, EV_HIT, 0);
             if (--g->hull <= 0) {
                 end_mission(g, END_HULL);
@@ -491,14 +827,22 @@ void Game_Update(Game_t *g, const GameInput_t *in, float dt)
         if (g->event_timer <= 0.0f) g->event = EV_NONE;
     }
     if (g->flash > 0.0f) g->flash -= dt;
+    if (g->shake > 0.0f) g->shake -= dt;
+    if (g->fact_left > 0.0f) g->fact_left -= dt;
+    for (int i = 0; i < MAX_FX; i++)
+        if (g->fx[i].left > 0.0f) g->fx[i].left -= dt;
 
     move_world(g, dt);
     if (g->screen != GS_PLAY) return;     /* the orbit is done */
     spawn_objects(g, dt);
     steer(g, in, dt);
-    if (in->photo) take_photo(g);
+    camera(g, in, dt);
     if (in->shield) use_shield(g);
+    update_flood(g, dt);
     downlink(g, dt);
+    update_boss(g, dt);
+    update_bounced(g);
+    update_fault(g, in, dt);
     update_flare(g, dt);
     update_power(g, dt);
     if (g->screen == GS_PLAY) check_collisions(g, dt);

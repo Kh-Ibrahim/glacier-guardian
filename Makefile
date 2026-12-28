@@ -11,8 +11,10 @@ LIB  := $(addprefix Drivers/STM32F7xx_HAL_Driver/Src/stm32f7xx_, hal.c \
           hal_cortex.c hal_rcc.c hal_rcc_ex.c hal_gpio.c hal_pwr.c \
           hal_pwr_ex.c hal_flash.c hal_flash_ex.c hal_dma.c hal_dma_ex.c \
           hal_dma2d.c hal_ltdc.c hal_ltdc_ex.c hal_sdram.c ll_fmc.c \
-          hal_i2c.c hal_i2c_ex.c hal_uart.c hal_uart_ex.c) \
-        $(wildcard Drivers/BSP/STM32746G-Discovery/*.c Drivers/BSP/Components/ft5336/*.c) \
+          hal_i2c.c hal_i2c_ex.c hal_uart.c hal_uart_ex.c \
+          hal_sai.c hal_sai_ex.c) \
+        $(wildcard Drivers/BSP/STM32746G-Discovery/*.c Drivers/BSP/Components/ft5336/*.c \
+          Drivers/BSP/Components/wm8994/*.c) \
         $(wildcard Middlewares/FreeRTOS/*.c)
 # the ST LCD driver includes the font tables itself
 INC  := -ICore/Inc -IDrivers/STM32F7xx_HAL_Driver/Inc -IDrivers/CMSIS/Include \

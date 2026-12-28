@@ -22,12 +22,27 @@
 #define DAY_LEN       1000    /* first part of an orbit is sunlit */
 
 /* ---- Object pools and resources ----------------------------- */
-#define MAX_GLACIERS  4
+#define MAX_GLACIERS  5
 #define MAX_DEBRIS    8
 #define MEM_START     6       /* photo slots at launch           */
 #define MEM_MAX       12      /* photo slots with every upgrade  */
 #define HULL_MAX      3       /* debris hits before mission loss */
 #define SHELTER_HALF  48      /* half width of the flare shelter */
+#define MAX_FX        6       /* short visual effects            */
+#define NAMED_COUNT   6       /* real glaciers in the album      */
+
+/* ---- Focus shot: seconds that PHOTO is held ----------------- */
+#define FOCUS_FROM    0.50f   /* the picture is sharp from here  */
+#define FOCUS_TO      0.80f   /* ... to here                     */
+#define FOCUS_LATE    1.10f   /* the camera fires by itself      */
+
+/* ---- Reset keys shown while the computer is upset ----------- */
+#define KEY_COUNT     4
+#define KEY_Y         228
+#define KEY_W         74
+#define KEY_H         40
+#define KEY_X(i)      (31 + (i) * 82)
+#define CODE_LEN      3
 
 /* ---- Upgrade cards shown between two orbits (pixels) -------- */
 #define CARD_Y        92
@@ -53,20 +68,29 @@ typedef enum { END_NONE, END_BATTERY, END_HULL } EndCause_t;
 typedef enum {
     EV_NONE, EV_PHOTO, EV_BLANK, EV_DARK, EV_FULL, EV_SENT,
     EV_HIT, EV_SAFE_ON, EV_SAFE_OFF, EV_NEW_ORBIT, EV_RECYCLED,
-    EV_CELL, EV_REPAIR, EV_FLARE, EV_LOST, EV_MISSION
+    EV_CELL, EV_REPAIR, EV_FLARE, EV_LOST, EV_MISSION,
+    EV_SHARP, EV_BLURRED, EV_ALBUM, EV_LAKE, EV_WARN, EV_SAVED,
+    EV_FLOODED, EV_BOSS, EV_BOUNCE, EV_BOSS_HIT, EV_BOSS_DOWN,
+    EV_FAULT, EV_KEY, EV_WRONG, EV_FIXED, EV_WATCHDOG, EV_COUNT
 } GameEvent_t;
 
 /* One goal per orbit */
 typedef enum { MI_SEND, MI_PERFECT, MI_POINTS, MI_RECYCLE,
-               MI_COUNT } MissionType_t;
+               MI_RESCUE, MI_BOSS, MI_COUNT } MissionType_t;
 
 /* Upgrades the player can choose after an orbit */
 typedef enum { UP_SOLAR, UP_MEMORY, UP_ENGINE, UP_LENS, UP_SHIELD,
                UP_REPAIR, UP_COUNT } Upgrade_t;
 
+/* What radiation can do to the onboard computer */
+typedef enum { FT_NONE, FT_STEER, FT_CAMERA } Fault_t;
+typedef enum { FX_SCORE, FX_BURST, FX_BREAK } FxKind_t;
+
 typedef struct {              /* a glacier on the ground         */
     bool     active, taken;
     bool     urgent;          /* breaking up: worth double       */
+    bool     lake;            /* swollen lake above a village    */
+    int8_t   name;            /* album number, or -1             */
     float    x, w;            /* w = position along the orbit    */
     float    r;
     uint32_t seed;            /* gives every glacier its shape   */
@@ -79,8 +103,31 @@ typedef struct {              /* a ground station                */
 
 typedef struct {              /* a piece of space debris         */
     bool  active;
+    bool  bounced;            /* thrown back at the rocket stage */
     float x, y, vx, vy, r, rot;
 } Debris_t;
+
+typedef struct {              /* the dead rocket stage           */
+    bool  active;
+    float x, y, rot, t;
+    float throw_t;            /* seconds until the next piece    */
+    float hurt;               /* flashes after it was hit        */
+    int   hp, hp_max;
+} Boss_t;
+
+typedef struct {              /* flood rescue                    */
+    bool  active;
+    bool  warned;             /* the lake is photographed        */
+    bool  saved;
+    float left, total;        /* countdown in seconds            */
+    float show;               /* result stays visible            */
+} Flood_t;
+
+typedef struct {              /* a short visual effect           */
+    FxKind_t kind;
+    float    x, y, left;
+    int      val;
+} Fx_t;
 
 typedef struct {              /* a floating pickup               */
     bool  active, repair;     /* repair kit or battery cell      */
@@ -89,8 +136,8 @@ typedef struct {              /* a floating pickup               */
 
 typedef struct {              /* one input sample                */
     bool  steer;              /* finger is on the flight area    */
-    float target_x;           /* where the finger is             */
-    bool  photo;              /* photo button was just pressed   */
+    float target_x, target_y; /* where the finger is             */
+    bool  photo;              /* photo button is held down       */
     bool  shield;             /* shield button was just pressed  */
     bool  tap;                /* a finger has just come down ... */
     float tap_x, tap_y;       /* ... at this place               */
@@ -108,7 +155,7 @@ typedef struct {
     bool     linked;          /* ground station in range         */
     float    link_timer;
     int      mem_used, mem_size;
-    uint8_t  mem[MEM_MAX];    /* points waiting in each photo    */
+    uint16_t mem[MEM_MAX];    /* points waiting in each photo    */
     int      hull;
     float    invuln;          /* no damage for a while after hit */
     int      orbit;           /* starts at 1                     */
@@ -129,12 +176,29 @@ typedef struct {
     GameEvent_t event;
     int      event_val;
     float    event_timer;
+    uint32_t event_count;     /* tells the sound code of news    */
+    bool     photo_was;
+    float    focus;           /* seconds that PHOTO is held      */
+    uint8_t  album;           /* one bit for each real glacier   */
+    int      fact;            /* album line on screen            */
+    float    fact_left;
+    bool     named_due;       /* one real glacier in each orbit  */
+    Fault_t  fault;
+    float    fault_left;      /* the watchdog acts at zero       */
+    uint8_t  code[CODE_LEN];  /* reset keys in the right order   */
+    int      code_pos;
+    float    shake;           /* the picture shakes after a hit  */
+    int      villages, floods, bosses;
     float    next_glacier_w, next_station_w, next_flare_w;
+    float    next_lake_w, next_fault_w, next_boss_w;
     float    next_debris_t, next_pickup_t;
     Glacier_t glacier[MAX_GLACIERS];
     Station_t station;
     Debris_t  debris[MAX_DEBRIS];
     Pickup_t  pickup;
+    Boss_t    boss;
+    Flood_t   flood;
+    Fx_t      fx[MAX_FX];
     uint32_t  rng;
 } Game_t;
 
@@ -145,5 +209,6 @@ void  Game_Update(Game_t *g, const GameInput_t *in, float dt);
 bool  Game_IsDay(float w);              /* is this place sunlit? */
 float Game_ScreenY(const Game_t *g, float w);
 int   Game_PhotoPoints(float distance, float radius);
+bool  Game_InFocus(const Game_t *g);     /* release PHOTO now?    */
 
 #endif /* GAME_H */

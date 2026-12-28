@@ -1,8 +1,8 @@
 /**
  * render.c - draws the game from a copy of its state.
  *
- * Order: ground map, glaciers, ground station, debris, satellite,
- * instrument panel, messages. The ground map is made once at start-up
+ * Order: ground map, glaciers, ground station, satellite, rocket stage,
+ * debris, messages, instrument panel, menus. The ground map is made once at start-up
  * in a day and a night version; each frame only copies rows of it.
  */
 #include "render.h"
@@ -22,6 +22,15 @@
 #define CYAN   RGB(90, 210, 255)
 
 static uint16_t *map_day, *map_night;
+
+/* the album: real glaciers of the Karakoram */
+static const struct { const char *name, *fact; } album[NAMED_COUNT] = {
+    {"SIACHEN", "76 km, longest of the Karakoram"},
+    {"BIAFO",   "With Hispar a 120 km ice route"},
+    {"BALTORO", "Source of the Braldo river"},
+    {"BATURA",  "57 km long, in upper Hunza"},
+    {"PASSU",   "Ends beside Passu village"},
+    {"SHISPER", "Its 2022 flood broke a bridge"}};
 
 /* ---------------- Ground map (value noise) ---------------- */
 
@@ -89,9 +98,11 @@ static void draw_ground(const Game_t *g)
     static const uint8_t bayer[4][4] = {
         {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
     const float soft = 40.0f;
+    /* after a hit the ground jumps a few pixels */
+    float shake = g->shake > 0 ? 6.0f * g->shake * sinf(g->shake * 70.0f) : 0.0f;
 
     for (int y = 0; y < PLAY_H; y++) {
-        float w = g->dist + (float)(SAT_Y - y) + ORBIT_LEN;
+        float w = g->dist + (float)(SAT_Y - y) + ORBIT_LEN + shake;
         int row = (int)w % MAP_H;
         const uint16_t *day = map_day + row * PLAY_W;
         const uint16_t *night = map_night + row * PLAY_W;
@@ -144,6 +155,33 @@ static void draw_glacier(const Game_t *g, const Glacier_t *gl)
         Gfx_Line(x - r / 6, yy - 2 + k / 2, x + r / 5, yy + 4, line);
         Gfx_Line(x + r / 5, yy + 4, x + r / 2, yy - k, line);
     }
+    if (gl->lake) {                          /* swollen lake and village */
+        bool on = gl->taken || ((int)(g->time * 6) & 1);
+        uint16_t ring = gl->taken ? GREEN : (on ? RED : AMBER);
+        Gfx_FillCircle(x + 3, y + 5, r / 2, day ? RGB(20, 110, 150) : RGB(5, 28, 40));
+        Gfx_FillCircle(x + 2, y + 4, r / 2 - 3, day ? RGB(50, 190, 210) : RGB(12, 48, 54));
+        for (int i = 0; i < 3; i++) {
+            int hx = x - 22 + i * 18, hy = y + r + 7 + (i & 1) * 5;
+            Gfx_FillRect(hx, hy, 9, 7, RGB(235, 220, 190));
+            for (int k = 0; k < 4; k++) Gfx_HLine(hx + 3 - k, hy - 4 + k, 3 + 2 * k, RGB(200, 70, 50));
+        }
+        Gfx_Circle(x, y, r + 5, ring);
+        Gfx_Circle(x, y, r + 6, ring);
+        if (!gl->taken) {
+            Gfx_Shade(x - 32, y - r - 24, 64, 17);
+            Gfx_TextCentred(x, y - r - 22, "LAKE!", &Font16, on ? WHITE : AMBER);
+        }
+    }
+    if (gl->name >= 0) {                                   /* real glacier */
+        const uint16_t gold = RGB(255, 210, 70);
+        int k = (int)(g->time * 4) & 1;
+        Gfx_Circle(x, y, r + 4 + k, gold);
+        Gfx_Circle(x, y, r + 5 + k, gold);
+        const char *name = album[gl->name].name;
+        int w = (int)strlen(name) * Font12.Width + 8;
+        Gfx_Shade(x - w / 2, y - r - 20, w, 14);
+        Gfx_TextCentred(x, y - r - 19, name, &Font12, gold);
+    }
     if (gl->urgent && !gl->taken) {                        /* breaking up */
         uint16_t w = ((int)(g->time * 6) & 1) ? RED : AMBER;
         Gfx_Circle(x, y, r + 5, w);
@@ -176,6 +214,12 @@ static void draw_debris(const Debris_t *d)
 {
     int x = (int)d->x, y = (int)d->y, px[6], py[6];
 
+    if (d->bounced) {                                      /* on its way back */
+        Gfx_FillCircle(x, y, (int)d->r + 4, RGB(120, 70, 220));
+        Gfx_Line(x, y, x - (int)(d->vx / 8), y - (int)(d->vy / 8), RGB(200, 160, 255));
+        Gfx_Line(x + 2, y, x + 2 - (int)(d->vx / 8), y - (int)(d->vy / 8), RGB(200, 160, 255));
+    }
+
     /* an uneven six-sided piece that turns */
     Gfx_FillCircle(x, y, (int)(d->r * 0.75f), RGB(125, 118, 112));
     for (int i = 0; i < 6; i++) {
@@ -196,7 +240,7 @@ static void draw_satellite(const Game_t *g)
     int x = (int)g->sat_x, y = SAT_Y;
     bool sun = Game_IsDay(g->dist);
 
-    if (g->linked && g->mem_used) {                    /* radio beam */
+    if (g->linked && (g->mem_used || g->flood.show > 2.5f)) {   /* radio */
         int sx = (int)g->station.x, sy = (int)Game_ScreenY(g, g->station.w);
         for (int k = -1; k <= 1; k++) Gfx_Line(x + k, y, sx + k, sy - 8, GREEN);
     }
@@ -209,6 +253,18 @@ static void draw_satellite(const Game_t *g)
             Gfx_HLine(sx < 0 ? cx : cx - 9, cy, 10, cam);
             Gfx_VLine(cx, sy < 0 ? cy : cy - 9, 10, cam);
         }
+
+    if (g->focus > 0.12f) {                            /* focus ring */
+        float f = g->focus / FOCUS_LATE;
+        int fr = 24 + (int)(56.0f * (1.0f - f));
+        bool sharp = Game_InFocus(g);
+        uint16_t c = sharp ? GREEN : WHITE;
+        for (int k = 0; k < (sharp ? 4 : 2); k++) Gfx_Circle(x, y, fr + k, c);
+        if (sharp) {
+            Gfx_Shade(x - 42, y - 62, 84, 18);
+            Gfx_TextCentred(x, y - 60, "LET GO!", &Font16, GREEN);
+        }
+    }
 
     /* blink while it cannot be hit again */
     if (g->invuln > 0 && ((int)(g->invuln * 10) & 1)) return;
@@ -278,6 +334,204 @@ static void draw_flare(const Game_t *g)
     Gfx_TextCentred((int)g->flare_x, 80, "ZONE", &Font20, c);
 }
 
+/* four corners given along (a) and across (b) the rocket stage */
+static void stage_part(int x, int y, float c, float s, const int8_t *ab, uint16_t col)
+{
+    int px[4], py[4];
+    for (int i = 0; i < 4; i++) {
+        float a = ab[i * 2], b = ab[i * 2 + 1];
+        px[i] = x + (int)(a * c - b * s);
+        py[i] = y + (int)(a * s + b * c);
+    }
+    Gfx_FillPoly(px, py, 4, col);
+}
+
+static void draw_boss(const Game_t *g)
+{
+    const Boss_t *b = &g->boss;
+    static const int8_t body[8] = {-42, -15, 36, -15, 36, 15, -42, 15},
+                        lit[8]  = {-42, -11, 36, -11, 36, -3, -42, -3},
+                        dome[8] = {36, -15, 48, -7, 48, 7, 36, 15},
+                        band[8] = {-8, -15, 2, -15, 2, 15, -8, 15},
+                        flag[8] = {14, -15, 20, -15, 20, 15, 14, 15},
+                        bell[8] = {-42, -7, -58, -14, -58, 14, -42, 7};
+    int x = (int)b->x, y = (int)b->y;
+    float c = cosf(b->rot), s = sinf(b->rot);
+    bool hurt = b->hurt > 0 && ((int)(b->hurt * 20) & 1);
+
+    stage_part(x, y, c, s, bell, RGB(90, 84, 84));
+    stage_part(x, y, c, s, body, hurt ? RED : RGB(176, 180, 190));
+    stage_part(x, y, c, s, dome, hurt ? RED : RGB(120, 124, 136));
+    if (!hurt) {
+        stage_part(x, y, c, s, lit, RGB(228, 232, 238));
+        stage_part(x, y, c, s, band, RGB(70, 74, 88));
+        stage_part(x, y, c, s, flag, RGB(200, 90, 50));
+    }
+    /* strength left */
+    for (int i = 0; i < b->hp_max; i++)
+        Gfx_FillRect(PLAY_W / 2 - b->hp_max * 11 + i * 22, 34, 19, 6, i < b->hp ? RED : EDGE);
+}
+
+static void draw_effects(const Game_t *g)
+{
+    char s[12];
+    for (int i = 0; i < MAX_FX; i++) {
+        const Fx_t *f = &g->fx[i];
+        if (f->left <= 0) continue;
+        float age = 1.0f - f->left;
+        int x = (int)f->x, y = (int)f->y;
+        if (f->kind == FX_SCORE) {
+            snprintf(s, sizeof s, "+%d", f->val);
+            Gfx_TextCentred(x, y - 16 - (int)(age * 30), s, &Font20, f->val >= 60 ? AMBER : WHITE);
+            continue;
+        }
+        if (age > 0.6f) continue;
+        bool hot = f->kind == FX_BREAK;
+        int far = (int)(age * (hot ? 90 : 60));
+        for (int k = 0; k < 10; k++) {                 /* flying sparks */
+            float a = k * 0.628f + i;
+            int d = far * (6 + (k * 5 & 3)) / 8;
+            Gfx_FillCircle(x + (int)(d * cosf(a)), y + (int)(d * sinf(a)), hot ? 3 : 2,
+                           hot ? (k & 1 ? AMBER : RED) : RGB(190, 150, 255));
+        }
+        if (!hot) Gfx_Circle(x, y, far, RGB(190, 150, 255));
+    }
+}
+
+/* small picture of the village under the lake; the water rises */
+static void draw_flood(const Game_t *g)
+{
+    const Flood_t *f = &g->flood;
+    if (!f->active && f->show <= 0) return;
+    enum { X = 268, Y = 36, W = 110, H = 62 };
+    char s[24];
+    float full = f->active ? 1.0f - f->left / f->total : (f->saved ? 0.35f : 1.0f);
+    bool gone = !f->active && !f->saved;
+
+    Gfx_FillRect(X, Y, W, H, RGB(120, 176, 214));                      /* sky */
+    for (int i = 0; i < 40; i++) Gfx_VLine(X + 1 + i, Y + 6 + i / 2, H - 7 - i / 2, RGB(96, 104, 120));
+    for (int i = 0; i < 12; i++) Gfx_VLine(X + 1 + i, Y + 6 + i / 2, 10 - i / 2, WHITE);   /* ice */
+    Gfx_FillRect(X + 1, Y + H - 14, W - 2, 13, RGB(70, 130, 70));      /* meadow */
+    int level = (int)(20 * full);                                      /* lake */
+    if (!gone) {
+        Gfx_FillRect(X + 14, Y + 40 - level, 26, level + 4, RGB(40, 150, 200));
+        Gfx_FillRect(X + 40, Y + 18, 5, H - 32, RGB(150, 130, 110));   /* dam */
+    }
+    for (int i = 0; i < 3; i++) {                                      /* houses */
+        int hx = X + 54 + i * 18, hy = Y + 38 + (i & 1) * 4;
+        Gfx_FillRect(hx, hy, 12, 10, RGB(240, 224, 190));
+        Gfx_FillRect(hx + 4, hy + 4, 4, 6, RGB(110, 70, 50));
+        for (int k = 0; k < 6; k++) Gfx_HLine(hx + 5 - k, hy - 6 + k, 2 + 2 * k, RGB(200, 70, 50));
+    }
+    if (gone)
+        for (int x = 1; x < W - 1; x++) {                              /* flood */
+            int top = 42 + (int)(3 * sinf(x * 0.2f + g->time * 9));
+            Gfx_VLine(X + x, Y + top, H - 1 - top, RGB(40, 120, 180));
+        }
+    uint16_t c = f->active ? (f->left < 6 && ((int)(g->time * 6) & 1) ? RED : AMBER)
+                           : (f->saved ? GREEN : RED);
+    Gfx_Rect(X, Y, W, H, c);
+    Gfx_Rect(X + 1, Y + 1, W - 2, H - 2, c);
+    if (f->active) snprintf(s, sizeof s, "FLOOD IN %d s", (int)f->left + 1);
+    else strcpy(s, f->saved ? "SAVED" : "FLOODED");
+    Gfx_Shade(X, Y + H, W, 15);
+    Gfx_TextCentred(X + W / 2, Y + H + 2, s, &Font12, c);
+    if (f->active) {                                                   /* what to do */
+        const char *t = f->warned ? "Now reach a ground station" : "Photograph the lake";
+        int w = (int)strlen(t) * Font12.Width + 12;
+        Gfx_Shade(6, 36, w, 16);
+        Gfx_Text(12, 38, t, &Font12, f->warned ? GREEN : AMBER);
+    }
+}
+
+/* the reset keys; the next one to press is lit in the order line */
+static void draw_fault(const Game_t *g)
+{
+    static const uint16_t key[KEY_COUNT] = {
+        RGB(200, 60, 60), RGB(40, 140, 70), RGB(50, 90, 200), RGB(190, 130, 20)};
+    char s[24];
+
+    Gfx_Shade(62, 36, 260, 62);
+    Gfx_Rect(62, 36, 260, 62, RED);
+    Gfx_TextCentred(192, 41, g->fault == FT_STEER ? "STEERING IS REVERSED" : "CAMERA IS FROZEN",
+                    &Font16, RED);
+    Gfx_Text(74, 66, "TAP:", &Font16, WHITE);
+    for (int i = 0; i < CODE_LEN; i++) {
+        int x = 134 + i * 36;
+        bool done = i < g->code_pos;
+        Gfx_FillRect(x, 60, 28, 26, done ? EDGE : key[g->code[i]]);
+        if (i == g->code_pos) {
+            Gfx_Rect(x - 2, 58, 32, 30, WHITE);
+            Gfx_Rect(x - 3, 57, 34, 32, WHITE);
+        }
+        snprintf(s, sizeof s, "%d", g->code[i] + 1);
+        Gfx_TextCentred(x + 14, 63, s, &Font20, done ? GREY : WHITE);
+    }
+    snprintf(s, sizeof s, "%d s", (int)g->fault_left + 1);
+    Gfx_Text(262, 66, s, &Font16, AMBER);
+
+    for (int i = 0; i < KEY_COUNT; i++) {
+        Gfx_FillRect(KEY_X(i), KEY_Y, KEY_W, KEY_H, key[i]);
+        Gfx_Rect(KEY_X(i), KEY_Y, KEY_W, KEY_H, WHITE);
+        snprintf(s, sizeof s, "%d", i + 1);
+        Gfx_TextCentred(KEY_X(i) + KEY_W / 2, KEY_Y + 9, s, &Font24, WHITE);
+    }
+}
+
+/* the first orbit explains itself: one hint at a time */
+static void draw_hint(const Game_t *g)
+{
+    if (g->orbit != 1 || g->photos_sent >= 3 || g->event == EV_ALBUM) return;
+    const char *t = NULL;
+    bool day = Game_IsDay(g->dist);
+
+    for (int i = 0; i < MAX_GLACIERS && day; i++) {
+        const Glacier_t *gl = &g->glacier[i];
+        float ahead = gl->w - g->dist;
+        if (!gl->active || gl->taken || ahead < -15 || ahead > 190) continue;
+        if (g->mem_used >= g->mem_size) break;
+        if (fabsf(gl->x - g->sat_x) > 14) t = "Touch the map under the ice";
+        else if (ahead > 14) t = "Good, wait for the ice";
+        else t = "Press PHOTO now!";
+        break;
+    }
+    if (g->station.active && g->mem_used && fabsf(g->station.w - g->dist) < 170)
+        t = g->linked ? "Sending photos, stay close" : "Fly into the green circle";
+    if (!t && !day) t = "Night: no sun, no photos";
+    if (!t) return;
+    int w = (int)strlen(t) * Font16.Width + 16;
+    Gfx_Shade(PLAY_W / 2 - w / 2, 34, w, 20);
+    Gfx_TextCentred(PLAY_W / 2, 37, t, &Font16, AMBER);
+}
+
+/* a real glacier was photographed: its line from the album */
+static void draw_fact(const Game_t *g)
+{
+    if (g->fact_left <= 0) return;
+    char s[64];
+    snprintf(s, sizeof s, "%s: %s", album[g->fact].name, album[g->fact].fact);
+    int w = (int)strlen(s) * Font12.Width + 12;
+    Gfx_Shade(PLAY_W / 2 - w / 2, PLAY_H - 42, w, 18);
+    Gfx_TextCentred(PLAY_W / 2, PLAY_H - 39, s, &Font12, RGB(255, 210, 70));
+}
+
+/* one row of the album; names that are still missing stay hidden */
+static void draw_album(const Game_t *g, int y)
+{
+    int n = 0;
+    for (int i = 0; i < NAMED_COUNT; i++) {
+        bool have = g->album >> i & 1;
+        int x = 12 + i * 77;
+        n += have;
+        Gfx_FillRect(x, y, 71, 18, have ? RGB(30, 80, 110) : PANEL);
+        Gfx_Rect(x, y, 71, 18, have ? RGB(255, 210, 70) : EDGE);
+        Gfx_TextCentred(x + 35, y + 4, have ? album[i].name : "?", &Font12, have ? WHITE : GREY);
+    }
+    char s[32];
+    snprintf(s, sizeof s, "KARAKORAM ALBUM %d/%d", n, NAMED_COUNT);
+    Gfx_TextCentred(240, y - 15, s, &Font12, RGB(255, 210, 70));
+}
+
 /* ---------------- Instrument panel ---------------- */
 
 static void draw_panel(const Game_t *g)
@@ -341,7 +595,7 @@ static void draw_panel(const Game_t *g)
     Gfx_TextCentred(BTN_X + BTN_W / 2, SHIELD_Y + 15, "SHIELD", &Font16, WHITE);
 
     /* PHOTO button: grey when the camera cannot be used */
-    bool ready = !g->safe_mode && sun && g->mem_used < g->mem_size;
+    bool ready = !g->safe_mode && sun && g->fault != FT_CAMERA && g->mem_used < g->mem_size;
     uint16_t face = g->flash > 0 ? WHITE : (ready ? RGB(20, 105, 160) : RGB(45, 52, 66));
     int cx = BTN_X + BTN_W / 2;
     Gfx_FillRect(BTN_X, PHOTO_Y, BTN_W, PHOTO_H, face);
@@ -355,7 +609,8 @@ static void draw_panel(const Game_t *g)
 static void draw_mission(const Game_t *g)
 {
     static const char *const text[MI_COUNT] = {
-        "Send photos", "Perfect shots", "Send points", "Recycle debris"};
+        "Send photos", "Perfect shots", "Send points", "Recycle debris",
+        "Save the village", "Break the rocket stage"};
     char s[48];
     bool won = g->done >= g->goal;
 
@@ -393,6 +648,27 @@ static void draw_message(const Game_t *g)
     case EV_LOST:      strcpy(s, "RADIATION: PHOTO LOST"); c = RED; break;
     case EV_MISSION:   snprintf(s, sizeof s, "MISSION COMPLETE +%d", g->event_val);
                        c = GREEN; break;
+    case EV_SHARP:     snprintf(s, sizeof s, "IN FOCUS! +%d IN MEMORY", g->event_val);
+                       c = GREEN; break;
+    case EV_BLURRED:   strcpy(s, "BLURRED: LET GO EARLIER"); c = AMBER; break;
+    case EV_ALBUM:     snprintf(s, sizeof s, "KARAKORAM ALBUM +%d", g->event_val);
+                       c = RGB(255, 210, 70); break;
+    case EV_LAKE:      strcpy(s, "GLACIAL LAKE IS SWELLING!"); c = RED; break;
+    case EV_WARN:      strcpy(s, "WARNING READY TO SEND"); c = GREEN; break;
+    case EV_SAVED:     snprintf(s, sizeof s, "VILLAGE SAVED +%d", g->event_val);
+                       c = GREEN; break;
+    case EV_FLOODED:   strcpy(s, "TOO LATE FOR THE VILLAGE"); c = RED; break;
+    case EV_BOSS:      strcpy(s, "DEAD ROCKET STAGE AHEAD!"); c = RED; break;
+    case EV_BOUNCE:    strcpy(s, "BOUNCED BACK! BATTERY +5%"); c = RGB(190, 150, 255); break;
+    case EV_BOSS_HIT:  strcpy(s, "DIRECT HIT!"); c = AMBER; break;
+    case EV_BOSS_DOWN: snprintf(s, sizeof s, "ROCKET STAGE BROKEN +%d", g->event_val);
+                       c = GREEN; break;
+    case EV_FAULT:     strcpy(s, "RADIATION UPSET!"); c = RED; break;
+    case EV_KEY:       strcpy(s, "RESETTING..."); c = CYAN; break;
+    case EV_WRONG:     strcpy(s, "WRONG KEY, START AGAIN"); c = AMBER; break;
+    case EV_FIXED:     snprintf(s, sizeof s, "COMPUTER RECOVERED +%d", g->event_val);
+                       c = GREEN; break;
+    case EV_WATCHDOG:  strcpy(s, "WATCHDOG RESTART -15%"); c = AMBER; break;
     default: return;
     }
     int w = (int)strlen(s) * Font16.Width + 16;
@@ -403,14 +679,16 @@ static void draw_message(const Game_t *g)
 static void draw_title(const Game_t *g)
 {
     Gfx_Shade(0, 0, LCD_W, LCD_H);
-    Gfx_TextCentred(240, 30, "GLACIER GUARDIAN", &Font24, WHITE);
-    Gfx_TextCentred(240, 58, "A CubeSat mission on STM32F746", &Font12, CYAN);
-    Gfx_TextCentred(240, 92, "Touch the map to steer", &Font16, WHITE);
-    Gfx_TextCentred(240, 114, "Photograph ice in daylight", &Font16, WHITE);
-    Gfx_TextCentred(240, 136, "Send photos at a ground station", &Font16, WHITE);
-    Gfx_TextCentred(240, 158, "Shield turns debris into points", &Font16, WHITE);
+    Gfx_TextCentred(240, 18, "GLACIER GUARDIAN", &Font24, WHITE);
+    Gfx_TextCentred(240, 44, "A CubeSat mission on STM32F746", &Font12, CYAN);
+    Gfx_TextCentred(240, 72, "Touch the map to steer", &Font16, WHITE);
+    Gfx_TextCentred(240, 92, "Tap PHOTO above the ice, or hold it", &Font16, WHITE);
+    Gfx_TextCentred(240, 110, "and let go when the ring is green", &Font16, WHITE);
+    Gfx_TextCentred(240, 130, "Send photos at a ground station", &Font16, WHITE);
+    Gfx_TextCentred(240, 150, "SHIELD turns debris into points", &Font16, WHITE);
+    draw_album(g, 196);
     if (((int)(g->time * 2) & 1) == 0)
-        Gfx_TextCentred(240, 226, "TAP TO LAUNCH", &Font20, AMBER);
+        Gfx_TextCentred(240, 236, "TAP TO LAUNCH", &Font20, AMBER);
 }
 
 static void draw_upgrades(const Game_t *g)
@@ -451,25 +729,33 @@ static void draw_upgrades(const Game_t *g)
             Gfx_TextCentred(cx, CARD_Y + 111, s, &Font12, col[u]);
         }
     }
-    Gfx_TextCentred(240, 240, "TAP A CARD", &Font20, AMBER);
+    /* what waits in the next orbit */
+    const char *next = "Next: a lake may burst. Photograph it, then reach a station";
+    if (g->orbit % 3 == 0) next = "Next: a dead rocket stage. SHIELD bounces its pieces back";
+    Gfx_TextCentred(240, 230, next, &Font12, CYAN);
+    if (((int)(g->time * 2) & 1) == 0)
+        Gfx_TextCentred(240, 248, "TAP A CARD", &Font16, AMBER);
 }
 
 static void draw_over(const Game_t *g)
 {
-    char s[40];
+    char s[64];
     Gfx_Shade(0, 0, LCD_W, LCD_H);
-    Gfx_TextCentred(240, 36, "MISSION OVER", &Font24, RED);
-    Gfx_TextCentred(240, 66, g->end_cause == END_BATTERY ?
+    Gfx_TextCentred(240, 14, "MISSION OVER", &Font24, RED);
+    Gfx_TextCentred(240, 40, g->end_cause == END_BATTERY ?
                     "The battery ran empty" : "Too many debris hits", &Font16, WHITE);
     snprintf(s, sizeof s, "SCORE %d", g->score);
-    Gfx_TextCentred(240, 102, s, &Font24, WHITE);
+    Gfx_TextCentred(240, 68, s, &Font24, WHITE);
     snprintf(s, sizeof s, "BEST %d", g->best);
-    Gfx_TextCentred(240, 130, s, &Font16, AMBER);
-    snprintf(s, sizeof s, "Photos sent %d   Lost in memory %d", g->photos_sent, g->mem_used);
-    Gfx_TextCentred(240, 158, s, &Font12, GREY);
-    snprintf(s, sizeof s, "Orbits %d   Missions won %d", g->orbit - 1, g->missions_won);
-    Gfx_TextCentred(240, 174, s, &Font12, GREY);
-    Gfx_TextCentred(240, 222, "TAP TO FLY AGAIN", &Font20, AMBER);
+    Gfx_TextCentred(240, 94, s, &Font16, AMBER);
+    snprintf(s, sizeof s, "Orbits %d   Photos sent %d   Missions won %d",
+             g->orbit - 1, g->photos_sent, g->missions_won);
+    Gfx_TextCentred(240, 122, s, &Font12, GREY);
+    snprintf(s, sizeof s, "Villages saved %d of %d   Rocket stages broken %d",
+             g->villages, g->villages + g->floods, g->bosses);
+    Gfx_TextCentred(240, 140, s, &Font12, GREY);
+    draw_album(g, 184);
+    Gfx_TextCentred(240, 228, "TAP TO FLY AGAIN", &Font20, AMBER);
 }
 
 void Render_Frame(const Game_t *g, uint16_t *framebuffer)
@@ -482,11 +768,19 @@ void Render_Frame(const Game_t *g, uint16_t *framebuffer)
     if (g->station.active) draw_station(g);
     if (g->screen == GS_PLAY) {
         draw_flare(g);
+        if (g->boss.active) draw_boss(g);
         if (g->pickup.active) draw_pickup(g);
         draw_satellite(g);
         for (int i = 0; i < MAX_DEBRIS; i++)
             if (g->debris[i].active) draw_debris(&g->debris[i]);
-        draw_mission(g);
+        draw_effects(g);
+        if (g->fault) draw_fault(g);
+        else {
+            draw_mission(g);
+            draw_fact(g);
+            draw_flood(g);
+            draw_hint(g);
+        }
         draw_message(g);
     }
     Gfx_SetClip(0, LCD_W);

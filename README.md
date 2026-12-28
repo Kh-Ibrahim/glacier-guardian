@@ -4,22 +4,26 @@ A CubeSat mission game for the **STM32F746G-DISCO** board (STM32F746NGH6), built
 EE-423 Embedded System Design, semester project by Khawaja Ibrahim Umair.
 
 You fly a small satellite around the Earth. Photograph glaciers in daylight, send the photos to
-ground stations, keep the battery alive, and survive debris and solar flares.
+ground stations, keep the battery alive, and survive debris and solar flares. On the way you save villages
+from glacial floods, fill an album of real Karakoram glaciers, and fight a dead rocket stage.
 
 ## Play it on the board
 
 1. Connect the board to a computer with the **ST-LINK USB** port (mini USB). A drive named `DIS_F746NG` appears.
 2. Copy `GlacierGuardian.bin` (in the folder `Release`) onto that drive. The board restarts with the game.
    STM32CubeProgrammer works too: open the `.bin`, address `0x08000000`, Download.
-3. Optional: open the ST-LINK COM port at **115200 baud** to see the status line (score, battery, fps).
+3. Plug headphones into the green audio jack to hear the game. To start without sound, hold the blue button
+   while you press the black reset button.
+4. Optional: open the ST-LINK COM port at **115200 baud** to see the status line (score, battery, fps).
 
 ## Controls
 
 | Input | Action |
 |---|---|
 | Touch the map | The satellite flies toward your finger |
-| PHOTO button, or the blue push button | Take a photo |
+| PHOTO button, or the blue push button | Short press: take a photo. Hold it and let go while the ring is green: perfect photo |
 | SHIELD button | 2.5 s of protection, costs 10 % battery |
+| Reset keys 1 to 4 (after a radiation upset) | Tap them in the order shown |
 | Tap a card | Choose an upgrade after each orbit |
 
 ## Rules in short
@@ -30,6 +34,11 @@ ground stations, keep the battery alive, and survive debris and solar flares.
 - Below 10 % battery the satellite enters **safe mode** until it is back above 25 %.
 - With the shield on, debris gives 10 points. Without it, a hit costs one of three hull points.
 - During a **solar flare**, stay inside the safe zone or use the shield.
+- **Glacial lake** (from orbit 2): photograph it, then reach a ground station before the countdown ends.
+- **Gold ring:** a real glacier. Photograph it to add it to the album.
+- **Rocket stage** (every third orbit): use the shield to bounce its pieces back until it breaks.
+- **Radiation upset** (from orbit 3): steering is reversed or the camera freezes until you tap the reset keys.
+  After 9 s a watchdog restarts the computer and costs 15 % battery.
 - Each orbit has a mission with a bonus. Orbits get faster, and the ice gets smaller.
 
 ## Build
@@ -54,7 +63,7 @@ the results in the report (see `Simulation/README.md`).
 
 | Folder | Content |
 |---|---|
-| `Core` | Game code: `game.c` rules, `render.c` and `gfx.c` drawing, `app_tasks.c` FreeRTOS tasks, `board.c` hardware |
+| `Core` | Game code: `game.c` rules, `render.c` and `gfx.c` drawing, `sound.c` sound, `app_tasks.c` FreeRTOS tasks, `board.c` hardware |
 | `Tests` | Rule tests for the PC |
 | `Simulation` | Board model, scripts and results of the simulated runs |
 | `Release` | Ready-made firmware |

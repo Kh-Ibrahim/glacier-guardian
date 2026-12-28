@@ -1,10 +1,11 @@
 /**
- * app_tasks.c - the four FreeRTOS tasks and how they share data.
+ * app_tasks.c - the five FreeRTOS tasks and how they share data.
  *
  *  TouchTask  --queue-->  GameTask  --mutex-->  RenderTask
  *                             |                     ^
  *                             +--mutex--> Telemetry | semaphore
  *                                          LTDC interrupt
+ *  SoundTask fills the audio buffer when the DMA interrupt asks.
  */
 #include "app_tasks.h"
 
@@ -17,6 +18,7 @@
 #include "queue.h"
 #include "render.h"
 #include "semphr.h"
+#include "sound.h"
 #include "task.h"
 
 #define TOUCH_PERIOD   pdMS_TO_TICKS(20)
@@ -26,7 +28,8 @@
 static QueueHandle_t     input_queue;  /* TouchTask to GameTask   */
 static SemaphoreHandle_t game_mutex;   /* protects "game"         */
 static SemaphoreHandle_t vsync_sem;    /* LCD finished a frame    */
-static TaskHandle_t      task[4];
+static SemaphoreHandle_t sound_sem;    /* half a buffer is free   */
+static TaskHandle_t      task[5];
 
 Game_t game;                           /* the one shared state    */
 volatile uint32_t frames_drawn;
@@ -37,7 +40,8 @@ static void TouchTask(void *arg)
 {
     (void)arg;
     TickType_t wake = xTaskGetTickCount();
-    bool old_touch = false, old_photo = false, old_shield = false;
+    int old_n = 0;
+    bool old_shield = false;
 
     for (;;) {
         BoardTouch_t t[2];
@@ -49,22 +53,21 @@ static void TouchTask(void *arg)
             if (t[i].x < PLAY_W) {
                 in.steer = true;
                 in.target_x = t[i].x;
+                in.target_y = t[i].y;
             } else if (t[i].y >= PHOTO_Y) {
                 photo = true;
             } else if (t[i].y >= SHIELD_Y) {
                 shield = true;
             }
         }
-        /* a button acts once, when it goes from up to down */
-        in.photo = photo && !old_photo;
-        in.shield = shield && !old_shield;
-        in.tap = n > 0 && !old_touch;
+        in.photo = photo;                 /* held: focus shot     */
+        in.shield = shield && !old_shield;       /* acts once    */
+        in.tap = n > old_n;               /* one more finger      */
         if (in.tap) {
-            in.tap_x = t[0].x;
-            in.tap_y = t[0].y;
+            in.tap_x = t[n - 1].x;
+            in.tap_y = t[n - 1].y;
         }
-        old_touch = n > 0;
-        old_photo = photo;
+        old_n = n;
         old_shield = shield;
 
         xQueueSend(input_queue, &in, 0);      /* never block here */
@@ -81,11 +84,14 @@ static void GameTask(void *arg)
 
     for (;;) {
         /* join all waiting samples, so that no press is lost */
-        in.photo = in.shield = in.tap = false;
+        bool held = false;
+        in.shield = in.tap = false;
         while (xQueueReceive(input_queue, &msg, 0) == pdPASS) {
             in.steer = msg.steer;
             in.target_x = msg.target_x;
-            in.photo |= msg.photo;
+            in.target_y = msg.target_y;
+            in.photo = msg.photo;
+            held |= msg.photo;
             in.shield |= msg.shield;
             if (msg.tap) {
                 in.tap = true;
@@ -98,7 +104,11 @@ static void GameTask(void *arg)
         /* the moment of the first tap makes every mission new */
         if (in.tap && game.screen == GS_TITLE)
             game.rng ^= xTaskGetTickCount() << 8;
+        bool last = in.photo;
+        in.photo |= held;              /* keep even a short press */
         Game_Update(&game, &in, 0.020f);
+        in.photo = last;
+        Sound_Update(&game);
         xSemaphoreGive(game_mutex);
 
         if (xTaskGetTickCount() - wake > GAME_PERIOD) late_steps++;
@@ -148,7 +158,7 @@ static void TelemetryTask(void *arg)
         uint32_t frames = frames_drawn;
         snprintf(line, sizeof line,
                  "t=%lus scr=%d score=%d bat=%d mem=%d hull=%d "
-                 "orbit=%d fps=%lu late=%lu stack=%u/%u/%u/%u\r\n",
+                 "orbit=%d fps=%lu late=%lu stack=%u/%u/%u/%u/%u\r\n",
                  (unsigned long)(xTaskGetTickCount() / 1000), screen,
                  score, batt, mem, hull, orbit,
                  (unsigned long)(frames - last),
@@ -156,7 +166,8 @@ static void TelemetryTask(void *arg)
                  (unsigned)uxTaskGetStackHighWaterMark(task[0]),
                  (unsigned)uxTaskGetStackHighWaterMark(task[1]),
                  (unsigned)uxTaskGetStackHighWaterMark(task[2]),
-                 (unsigned)uxTaskGetStackHighWaterMark(task[3]));
+                 (unsigned)uxTaskGetStackHighWaterMark(task[3]),
+                 (unsigned)uxTaskGetStackHighWaterMark(task[4]));
         last = frames;
         Board_Print(line);
 
@@ -164,6 +175,27 @@ static void TelemetryTask(void *arg)
         else Board_LedToggle();        /* otherwise a heartbeat   */
         vTaskDelayUntil(&wake, TELEM_PERIOD);
     }
+}
+
+/* ---- Priority 5: calculate the next 23 ms of sound ---------- */
+static void SoundTask(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xSemaphoreTake(sound_sem, portMAX_DELAY);
+        int16_t *half = Board_SoundHalf();
+        Sound_Fill(half, SOUND_FRAMES);
+        Board_SoundReady(half);
+    }
+}
+
+/* ---- Interrupt side: the DMA has played half of the buffer -- */
+void App_SoundFromISR(void)
+{
+    BaseType_t woken = pdFALSE;
+    if (sound_sem == NULL) return;
+    xSemaphoreGiveFromISR(sound_sem, &woken);
+    portYIELD_FROM_ISR(woken);
 }
 
 /* ---- Interrupt side: the LCD has finished showing a frame --- */
@@ -177,19 +209,25 @@ void App_VSyncFromISR(void)
 
 void App_Start(void)
 {
+    /* first, because the codec driver needs the 1 ms tick, which
+       FreeRTOS holds back from here until its scheduler runs */
+    Board_StartSound();
     Game_Init(&game, 0x47474D53u);
 
     input_queue = xQueueCreate(8, sizeof(GameInput_t));
     game_mutex = xSemaphoreCreateMutex();
     vsync_sem = xSemaphoreCreateBinary();
+    sound_sem = xSemaphoreCreateBinary();
     configASSERT(input_queue && game_mutex && vsync_sem);
+    configASSERT(sound_sem);
 
     /* stack sizes are in 32-bit words */
     xTaskCreate(TouchTask, "touch", 384, NULL, 4, &task[0]);
     xTaskCreate(GameTask, "game", 384, NULL, 3, &task[1]);
     xTaskCreate(RenderTask, "render", 768, NULL, 2, &task[2]);
     xTaskCreate(TelemetryTask, "telem", 512, NULL, 1, &task[3]);
-
+    /* without a sound chip this task just sleeps for ever */
+    xTaskCreate(SoundTask, "sound", 256, NULL, 5, &task[4]);
     Board_EnableVSync();
     vTaskStartScheduler();
     configASSERT(0);                   /* only if the heap is full */

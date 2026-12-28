@@ -24,6 +24,7 @@ static Game_t fresh(void)
     Game_Init(&g, 1234);
     Game_Start(&g);
     g.next_glacier_w = g.next_station_w = g.next_flare_w = 1e9f;
+    g.next_lake_w = g.next_fault_w = g.next_boss_w = 1e9f;
     g.next_debris_t = g.next_pickup_t = 1e9f;
     return g;
 }
@@ -37,15 +38,26 @@ static void run(Game_t *g, GameInput_t in, float seconds)
     }
 }
 
+/* hold PHOTO for a time, then let go */
+static void shoot(Game_t *g, float hold)
+{
+    GameInput_t in = {.photo = true};
+    int steps = (int)lroundf(hold / 0.02f);
+    for (int i = 0; i < steps; i++) Game_Update(g, &in, 0.02f);
+    in.photo = false;
+    Game_Update(g, &in, 0.02f);
+}
+
 static void add_glacier(Game_t *g, float x, float w)
 {
-    g->glacier[0] = (Glacier_t){.active = true, .x = x, .w = w, .r = 34};
+    g->glacier[0] = (Glacier_t){.active = true, .name = -1,
+                               .x = x, .w = w, .r = 34};
 }
 
 int main(void)
 {
     const GameInput_t none = {0};
-    GameInput_t photo = {.photo = true}, shield = {.shield = true};
+    GameInput_t shield = {.shield = true};
     Game_t g;
 
     /* start */
@@ -69,27 +81,53 @@ int main(void)
           Game_PhotoPoints(38, 34) == 10 && Game_PhotoPoints(60, 34) == 0);
     g = fresh();
     add_glacier(&g, g.sat_x, g.dist);
-    run(&g, photo, 0.02f);
+    shoot(&g, 0.02f);
     check("a centred photo stores 30 points", g.mem_used == 1 && g.mem[0] == 30);
     check("the score waits until the photo is sent", g.score == 0);
-    run(&g, photo, 0.02f);
+    shoot(&g, 0.02f);
     check("the same glacier does not count twice",
           g.mem_used == 2 && g.mem[1] == 0);
     g = fresh();
     g.combo = 2;
     add_glacier(&g, g.sat_x, g.dist);
     g.glacier[0].urgent = true;
-    run(&g, photo, 0.02f);
+    shoot(&g, 0.02f);
     check("combo x3 and a breaking glacier x2 give 180", g.mem[0] == 180);
     g = fresh();
     g.dist = DAY_LEN + 50;
-    run(&g, photo, 0.02f);
+    shoot(&g, 0.02f);
     check("no photo at night", g.mem_used == 0 && g.event == EV_DARK);
     g = fresh();
     g.mem_used = g.mem_size;
-    run(&g, photo, 0.02f);
+    shoot(&g, 0.02f);
     check("no photo when the memory is full",
           g.mem_used == g.mem_size && g.event == EV_FULL);
+
+    /* focus shot */
+    g = fresh();
+    add_glacier(&g, g.sat_x, g.dist + 26);
+    shoot(&g, 0.64f);
+    check("a focus shot of centred ice stores 40 points",
+          g.mem_used == 1 && g.mem[0] == 40 && g.event == EV_SHARP);
+    g = fresh();
+    add_glacier(&g, g.sat_x + 22, g.dist + 26);
+    shoot(&g, 0.64f);
+    check("a focus shot is perfect even when not centred", g.mem[0] == 30);
+    g = fresh();
+    add_glacier(&g, g.sat_x, g.dist + 44);
+    shoot(&g, 1.3f);
+    check("holding too long gives a blurred 10 points",
+          g.mem_used == 1 && g.mem[0] == 10);
+
+    /* album of real glaciers */
+    g = fresh();
+    add_glacier(&g, g.sat_x, g.dist);
+    g.glacier[0].name = 3;
+    shoot(&g, 0.02f);
+    check("a real glacier enters the album for 50 points",
+          g.album == 1 << 3 && g.score == 50);
+    Game_Start(&g);
+    check("the album survives a new mission", g.album == 1 << 3);
 
     /* radio */
     g = fresh();
@@ -115,7 +153,7 @@ int main(void)
     g = fresh(); g.battery = 9.9f; g.dist = DAY_LEN + 10;
     run(&g, none, 0.1f);
     check("safe mode starts below 10 %", g.safe_mode);
-    run(&g, photo, 0.02f);
+    shoot(&g, 0.02f);
     check("the camera is off in safe mode", g.mem_used == 0);
     g.battery = 20; run(&g, none, 0.02f);
     bool still = g.safe_mode;
@@ -129,18 +167,18 @@ int main(void)
     /* debris, shield, pickups */
     g = fresh();
     g.debris[0] = g.debris[1] =
-        (Debris_t){true, g.sat_x, SAT_Y, 0, 0, 8, 0};
+        (Debris_t){.active = true, .x = g.sat_x, .y = SAT_Y, .r = 8};
     run(&g, none, 0.2f);
     check("debris costs one hull point, then a short protection", g.hull == 2);
     g = fresh();
     g.hull = 1;
-    g.debris[0] = (Debris_t){true, g.sat_x, SAT_Y, 0, 0, 8, 0};
+    g.debris[0] = (Debris_t){.active = true, .x = g.sat_x, .y = SAT_Y, .r = 8};
     run(&g, none, 0.1f);
     check("the last hull point ends the mission",
           g.screen == GS_OVER && g.end_cause == END_HULL);
     g = fresh();
     run(&g, shield, 0.02f);
-    g.debris[0] = (Debris_t){true, g.sat_x, SAT_Y, 0, 0, 8, 0};
+    g.debris[0] = (Debris_t){.active = true, .x = g.sat_x, .y = SAT_Y, .r = 8};
     run(&g, none, 0.04f);
     check("the shield recycles debris for 10 points", g.hull == 3 && g.score == 10);
     g = fresh(); g.battery = 40;
@@ -158,6 +196,95 @@ int main(void)
     run(&g, none, 1.0f);
     check("a flare hurts outside the safe zone only",
           hurt && g.battery > 80 && g.mem_used == 1);
+
+    /* flood rescue */
+    g = fresh();
+    g.next_lake_w = g.dist + 100;
+    run(&g, none, 0.02f);
+    check("a lake starts a countdown", g.flood.active && g.flood.left > 10);
+    g.sat_x = g.glacier[0].x;
+    g.dist = g.glacier[0].w;
+    g.mem_used = g.mem_size;
+    shoot(&g, 0.02f);
+    check("the lake photo needs no memory slot",
+          g.flood.warned && g.mem_used == g.mem_size);
+    g.mem_used = 0;
+    g.station = (Station_t){true, g.sat_x, g.dist + 60};
+    run(&g, none, 0.02f);
+    check("the warning at a station saves the village for 150 points",
+          g.villages == 1 && g.score == 150 && !g.flood.active);
+    g = fresh();
+    g.next_lake_w = g.dist + 100;
+    run(&g, none, 5.0f);
+    check("a lake without a photo floods the village",
+          g.floods == 1 && g.villages == 0);
+
+    /* rocket stage */
+    g = fresh();
+    g.orbit = 3; g.dist = 2 * ORBIT_LEN + 600;
+    g.next_boss_w = g.dist;
+    run(&g, none, 0.02f);
+    check("the rocket stage arrives", g.boss.active && g.boss.hp == 3);
+    g.sat_x = 60;                          /* out of its way */
+    run(&g, none, 2.5f);
+    g.boss.throw_t = 1e9f;
+    g.shield = 2.0f;
+    g.debris[0] = (Debris_t){.active = true, .x = g.sat_x, .y = SAT_Y, .r = 8};
+    run(&g, none, 0.02f);
+    check("the shield bounces a piece back", g.debris[0].bounced);
+    run(&g, none, 1.5f);
+    check("a bounced piece damages the stage", g.boss.hp == 2);
+    g.boss.hp = 1;
+    g.debris[0] = (Debris_t){.active = true, .bounced = true,
+                             .x = g.boss.x, .y = g.boss.y, .r = 8};
+    int before = g.score;
+    run(&g, none, 0.02f);
+    check("the last hit breaks it up for 200 points",
+          !g.boss.active && g.bosses == 1 && g.score == before + 200);
+
+    /* system failure */
+    g = fresh();
+    g.next_fault_w = g.dist;
+    run(&g, none, 0.02f);
+    check("radiation upsets the computer", g.fault != FT_NONE);
+    g.fault = FT_STEER; g.sat_x = 192;
+    right.target_y = 100;
+    run(&g, right, 0.2f);
+    check("reversed steering moves the wrong way", g.sat_x < 180);
+    for (int i = 0; i < CODE_LEN; i++) {
+        GameInput_t key = {.tap = true, .tap_x = KEY_X(g.code[i]) + 5,
+                           .tap_y = KEY_Y + 5};
+        run(&g, key, 0.02f);
+    }
+    check("the right keys recover the computer", g.fault == FT_NONE);
+    g = fresh();
+    g.next_fault_w = g.dist;
+    run(&g, none, 0.02f);
+    GameInput_t key = {.tap = true, .tap_x = KEY_X(g.code[0]) + 5,
+                       .tap_y = KEY_Y + 5};
+    run(&g, key, 0.02f);
+    bool one = g.code_pos == 1;
+    key.tap_x = KEY_X((g.code[1] + 1) % KEY_COUNT) + 5;
+    run(&g, key, 0.02f);
+    check("a wrong key starts the sequence again", one && g.code_pos == 0);
+    run(&g, none, 9.1f);
+    check("without help the watchdog restarts the computer",
+          g.fault == FT_NONE && g.screen == GS_PLAY);
+
+    /* events of one orbit never overlap: fly 12 orbits untouched */
+    g = fresh();
+    Game_Start(&g);
+    bool clash = false;
+    while (g.orbit < 12) {
+        GameInput_t pick = {.tap = true, .tap_x = CARD_X(0) + 5,
+                            .tap_y = CARD_Y + 5};
+        g.hull = HULL_MAX; g.battery = 80;
+        Game_Update(&g, g.screen == GS_UPGRADE ? &pick : &none, 0.02f);
+        int busy = g.flood.active + g.boss.active + (g.fault != FT_NONE) +
+                   (g.flare_warn > 0 || g.flare > 0);
+        if (busy > 1) clash = true;
+    }
+    check("two special events never happen at the same time", !clash);
 
     /* orbits, missions, upgrades */
     g = fresh();
