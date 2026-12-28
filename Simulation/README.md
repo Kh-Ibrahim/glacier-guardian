@@ -7,7 +7,7 @@
 | `player.py` | Automatic player, monitor command `play` |
 | `make_offsets.sh`, `offsets.py` | Where the game state lies in RAM (made again after each build) |
 | `sound_wav.c` | Turns the notes of a run (`sound.txt`) into sound, with the `sound.c` of the game |
-| `results/` | Serial log, event list and screenshots of the runs in the report |
+| `results/` | Serial log and event list of two runs, one that aims and one that does not |
 
 To repeat the automatic run without a window, make an empty folder, copy `offsets.py` into it, and type in the
 Renode monitor (use full paths):

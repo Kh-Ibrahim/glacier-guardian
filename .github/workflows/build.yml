@@ -1,0 +1,21 @@
+name: build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Arm compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Test the game rules and the drawing
+        run: make test
+      - name: Build the firmware
+        run: make -j4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlacierGuardian
+          path: build/GlacierGuardian.bin

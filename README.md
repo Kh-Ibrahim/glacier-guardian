@@ -1,11 +1,27 @@
 # Glacier Guardian
 
 A CubeSat mission game for the **STM32F746G-DISCO** board (STM32F746NGH6), built with FreeRTOS.
-EE-423 Embedded System Design, semester project by Khawaja Ibrahim Umair.
+EE-423 Embedded System Design semester project by **Khawaja Ibrahim Umair**, SEECS, NUST.
+
+[![build](https://github.com/Kh-Ibrahim/glacier-guardian/actions/workflows/build.yml/badge.svg)](https://github.com/Kh-Ibrahim/glacier-guardian/actions/workflows/build.yml)
+
+![Gameplay recorded on the simulated board](docs/demo.gif)
 
 You fly a small satellite around the Earth. Photograph glaciers in daylight, send the photos to
 ground stations, keep the battery alive, and survive debris and solar flares. On the way you save villages
 from glacial floods, fill an album of real Karakoram glaciers, and fight a dead rocket stage.
+
+| Save a village from a flood | Bounce debris at a rocket stage |
+|---|---|
+| ![Village saved](docs/saved_1.png) | ![Rocket stage](docs/bounce_1.png) |
+| **Recover the computer** | **Choose an upgrade** |
+| ![Reset keys](docs/key_1.png) | ![Upgrade cards](docs/upgrade_2.png) |
+
+## Status
+
+- The 48 rule tests and the drawing test pass.
+- The full firmware ran for 231 s on a simulated board (Renode) at 60 frames per second, with no missed 20 ms game step.
+- It has **not been run on a real board yet**, so the real drawing time and the headphone sound are still to be checked.
 
 ## Play it on the board
 
@@ -42,6 +58,19 @@ from glacial floods, fill an album of real Karakoram glaciers, and fight a dead 
   After 15 s a watchdog restarts the computer and costs 15 % battery.
 - Each orbit has a mission with a bonus. The flight starts slowly and speeds up a little all the time, up to about twice the first speed. The ice gets smaller.
 
+## How it works
+
+Five FreeRTOS tasks share the work. The game rules run every 20 ms, whatever the drawing speed is.
+
+![FreeRTOS tasks](docs/tasks.png)
+
+- **No tearing:** two frame buffers in SDRAM, swapped by the LTDC line interrupt.
+- **No missed press:** touch samples go through a queue, and the game task joins all waiting ones.
+- **Sound without files:** a small synthesizer fills a circular DMA buffer for the WM8994 codec.
+- **Testable rules:** `game.c` uses no registers and no FreeRTOS calls, so the same file runs in PC tests.
+
+![Hardware blocks](docs/hardware.png)
+
 ## Build
 
 Needs `make` and the GNU Arm compiler (`arm-none-eabi-gcc`), which STM32CubeIDE also contains.
@@ -58,7 +87,7 @@ Install [Renode](https://renode.io) 1.16, then
     renode Simulation/run.resc
 
 A window shows the LCD; click it to touch the screen. `Simulation/player.py` is the automatic player that made
-the results in the report (see `Simulation/README.md`).
+the results in `Simulation/results` (see `Simulation/README.md`).
 
 ## Folders
 
@@ -69,3 +98,7 @@ the results in the report (see `Simulation/README.md`).
 | `Simulation` | Board model, scripts and results of the simulated runs |
 | `Release` | Ready-made firmware |
 | `Drivers`, `Middlewares`, `Utilities`, `Startup` | STMicroelectronics drivers and FreeRTOS, unchanged, under their own licences |
+
+## Credits
+
+Made by Khawaja Ibrahim Umair. The board model comes from [Renode](https://renode.io).
