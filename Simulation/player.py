@@ -160,7 +160,7 @@ def mc_play(seconds, folder, mode="play"):
             if not down: touch.Press(0); down = True
         if target and not held and lit(dist) and batt > 22 and (used < size or target[3]) \
                 and abs(target[0] - x) < target[2]:
-            eta = (target[1] - dist) / min(42.0, 27.0 + 1.5 * (i32(G + off["orbit"]) - 1))
+            eta = (target[1] - dist) / min(51.0, 27.0 + 3.0 * dist / 1300.0)
             if 0.7 < eta < 0.86 and not boss:   # hold PHOTO for a focus shot
                 button.OnGPIO(11, True)
                 held = focusing = True

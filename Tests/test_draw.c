@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "earth.h"
 #include "gfx.h"
 #include "render.h"
 
@@ -25,7 +26,7 @@ int main(void)
     int bad = 0;
     for (int i = 0; i < GUARD; i++)
         memory[i] = memory[GUARD + LCD_W * LCD_H + i] = 0xA5C3;
-    Render_BuildMaps(maps);
+    Earth_Build(maps, NULL);
 
     for (int n = 0; n < SCENES; n++) {
         Game_t g;

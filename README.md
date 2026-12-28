@@ -40,7 +40,7 @@ from glacial floods, fill an album of real Karakoram glaciers, and fight a dead 
 - **Rocket stage**: use the shield to bounce its pieces back until it breaks.
 - **Radiation upset**: steering is reversed or the camera freezes until you tap the reset keys.
   After 15 s a watchdog restarts the computer and costs 15 % battery.
-- Each orbit has a mission with a bonus. Orbits get faster, and the ice gets smaller.
+- Each orbit has a mission with a bonus. The flight starts slowly and speeds up a little all the time, up to about twice the first speed. The ice gets smaller.
 
 ## Build
 
@@ -64,7 +64,7 @@ the results in the report (see `Simulation/README.md`).
 
 | Folder | Content |
 |---|---|
-| `Core` | Game code: `game.c` rules, `render.c` and `gfx.c` drawing, `sound.c` sound, `app_tasks.c` FreeRTOS tasks, `board.c` hardware |
+| `Core` | Game code: `game.c` rules, `earth.c` ground map, `render.c` and `gfx.c` drawing, `sound.c` sound, `app_tasks.c` FreeRTOS tasks, `board.c` hardware |
 | `Tests` | Rule tests for the PC |
 | `Simulation` | Board model, scripts and results of the simulated runs |
 | `Release` | Ready-made firmware |

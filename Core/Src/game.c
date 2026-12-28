@@ -84,7 +84,8 @@ bool Game_IsDay(float w)
 /* the ground speed grows slowly, up to a limit */
 float Game_Speed(const Game_t *g)
 {
-    return clampf(27.0f + 1.5f * (float)(g->orbit - 1), 27, 42);
+    /* the whole flight long, a little faster all the time */
+    return clampf(27.0f + 3.0f * g->dist / ORBIT_LEN, 27, 51);
 }
 
 /* convert a position along the orbit to a row on the LCD */
@@ -331,10 +332,10 @@ static void spawn_objects(Game_t *g, float dt)
                                  -15.0f);
         if (d) {
             d->vx = rnd_range(g, -15, 15);
-            d->vy = rnd_range(g, 50, 70) + 4.0f * (float)g->orbit;
+            d->vy = rnd_range(g, 50, 70) + 5.0f * (float)g->orbit;
         }
         /* debris becomes denser with every orbit */
-        float gap = 4.4f / (1.0f + 0.15f * (float)(g->orbit - 1));
+        float gap = 4.4f / (1.0f + 0.18f * (float)(g->orbit - 1));
         g->next_debris_t = rnd_range(g, 0.7f * gap, 1.3f * gap);
     }
 
@@ -636,7 +637,7 @@ static void update_boss(Game_t *g, float dt)
     b->throw_t -= dt;
     if (b->throw_t > 0.0f) return;
     /* the first stage is slow, later ones throw faster */
-    float gap = g->orbit < 16 ? 3.2f - 0.12f * (float)g->orbit : 1.4f;
+    float gap = g->orbit < 16 ? 3.9f - 0.15f * (float)g->orbit : 1.5f;
     b->throw_t = rnd_range(g, 0.8f * gap, 1.2f * gap);
     Debris_t *d = add_debris(g, b->x, b->y + 20.0f);
     if (!d) return;

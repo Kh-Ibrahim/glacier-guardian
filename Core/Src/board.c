@@ -5,7 +5,8 @@
  * SDRAM layout (8 MB from 0xC0000000):
  *   0xC0000000  frame buffer 0   480 x 272 x 16 bit
  *   0xC0040000  frame buffer 1
- *   0xC0100000  ground map       day and night, 384 x 512 each
+ *   0xC0100000  ground map       day and night, 384 x 768 each
+ *               (and a height map while they are made)
  */
 #include "board.h"
 

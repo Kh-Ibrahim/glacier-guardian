@@ -22,6 +22,10 @@ void Gfx_FillRect(int x, int y, int w, int h, uint16_t c);
 void Gfx_FillCircle(int cx, int cy, int r, uint16_t c);
 void Gfx_Circle(int cx, int cy, int r, uint16_t c);
 void Gfx_FillPoly(const int *x, const int *y, int n, uint16_t c); /* n <= 16 */
+void Gfx_ShadowPoly(const int *x, const int *y, int n); /* half light */
+/* rounded box, colour a at the top changing to b at the bottom */
+void Gfx_Button(int x, int y, int w, int h, uint16_t a, uint16_t b, uint16_t edge);
+uint16_t Gfx_Mix(uint16_t a, uint16_t b, int t);  /* t: 0 = a, 32 = b */
 void Gfx_Shade(int x, int y, int w, int h);  /* darken to 1/4 */
 void Gfx_Text(int x, int y, const char *s, const sFONT *f, uint16_t c);
 void Gfx_TextCentred(int cx, int y, const char *s, const sFONT *f, uint16_t c);

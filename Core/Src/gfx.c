@@ -91,7 +91,8 @@ void Gfx_Circle(int cx, int cy, int r, uint16_t c)
 }
 
 /* polygon: on every row, fill between pairs of edge crossings */
-void Gfx_FillPoly(const int *x, const int *y, int n, uint16_t c)
+static void fill_poly(const int *x, const int *y, int n, uint16_t c,
+                      void (*line)(int x, int y, int w, uint16_t c))
 {
     int top = y[0], bottom = y[0];
     for (int i = 1; i < n; i++) {
@@ -108,7 +109,50 @@ void Gfx_FillPoly(const int *x, const int *y, int n, uint16_t c)
             cross[m] = cx;
         }
         for (int i = 0; i + 1 < k; i += 2)
-            Gfx_HLine(cross[i], row, cross[i + 1] - cross[i] + 1, c);
+            line(cross[i], row, cross[i + 1] - cross[i] + 1, c);
+    }
+}
+
+void Gfx_FillPoly(const int *x, const int *y, int n, uint16_t c)
+{
+    fill_poly(x, y, n, c, Gfx_HLine);
+}
+
+/* a row of shadow: every pixel gets half its brightness */
+static void dark_line(int x, int y, int w, uint16_t c)
+{
+    (void)c;
+    if (y < 0 || y >= LCD_H) return;
+    int x1 = x + w < clip_x1 ? x + w : clip_x1;
+    if (x < clip_x0) x = clip_x0;
+    for (uint16_t *p = fb + y * LCD_W + x; x < x1; x++, p++)
+        *p = Gfx_Dim(*p);
+}
+
+void Gfx_ShadowPoly(const int *x, const int *y, int n)
+{
+    fill_poly(x, y, n, 0, dark_line);
+}
+
+/* mix two colours; green is moved up so that one multiply does all */
+uint16_t Gfx_Mix(uint16_t a, uint16_t b, int t)
+{
+    uint32_t p = (a | (uint32_t)a << 16) & 0x07E0F81Fu;
+    uint32_t q = (b | (uint32_t)b << 16) & 0x07E0F81Fu;
+    p = ((p * (uint32_t)(32 - t) + q * (uint32_t)t) >> 5) & 0x07E0F81Fu;
+    return (uint16_t)(p | p >> 16);
+}
+
+void Gfx_Button(int x, int y, int w, int h, uint16_t a, uint16_t b, uint16_t edge)
+{
+    static const uint8_t corner[5] = {5, 3, 2, 1, 1};
+    for (int i = 0; i < h; i++) {
+        int k = i < h - 1 - i ? i : h - 1 - i;       /* rows to the rim */
+        int in = k < 5 ? corner[k] : 0;
+        Gfx_HLine(x + in, y + i, w - 2 * in, edge);
+        if (k == 0) continue;
+        in += k < 3 ? 2 : 1;
+        Gfx_HLine(x + in, y + i, w - 2 * in, Gfx_Mix(a, b, i * 32 / h));
     }
 }
 

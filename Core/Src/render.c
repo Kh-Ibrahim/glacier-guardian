@@ -2,14 +2,15 @@
  * render.c - draws the game from a copy of its state.
  *
  * Order: ground map, glaciers, ground station, satellite, rocket stage,
- * debris, messages, instrument panel, menus. The ground map is made once at start-up
- * in a day and a night version; each frame only copies rows of it.
+ * debris, messages, instrument panel, menus. The ground was drawn once
+ * at start-up (earth.c); each frame only copies rows of it.
  */
 #include "render.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include "earth.h"
 #include "gfx.h"
 
 #define WHITE  RGB(255, 255, 255)
@@ -21,7 +22,6 @@
 #define RED    RGB(255, 80, 70)
 #define CYAN   RGB(90, 210, 255)
 
-static uint16_t *map_day, *map_night;
 
 /* the album: real glaciers of the Karakoram */
 static const struct { const char *name, *fact; } album[NAMED_COUNT] = {
@@ -32,129 +32,77 @@ static const struct { const char *name, *fact; } album[NAMED_COUNT] = {
     {"PASSU",   "Ends beside Passu village"},
     {"SHISPER", "Its 2022 flood broke a bridge"}};
 
-/* ---------------- Ground map (value noise) ---------------- */
-
-static uint32_t hash2(int x, int y)
-{
-    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    return h ^ (h >> 16);
-}
-
-/* smooth noise 0..1; repeats every MAP_H rows so the map can loop */
-static float noise(int x, int y, int cell)
-{
-    int rows = MAP_H / cell;
-    int cx = x / cell, cy = y / cell;
-    float fx = (float)(x % cell) / cell, fy = (float)(y % cell) / cell;
-    fx = fx * fx * (3 - 2 * fx);
-    fy = fy * fy * (3 - 2 * fy);
-#define N(i, j) ((float)(hash2((i) + cell * 57, (j) % rows) & 1023) / 1023.0f)
-    float a = N(cx, cy) + (N(cx + 1, cy) - N(cx, cy)) * fx;
-    float b = N(cx, cy + 1) + (N(cx + 1, cy + 1) - N(cx, cy + 1)) * fx;
-#undef N
-    return a + (b - a) * fy;
-}
-
-void Render_BuildMaps(uint16_t *memory)
-{
-    map_day = memory;
-    map_night = memory + PLAY_W * MAP_H;
-
-    for (int y = 0; y < MAP_H; y++) {
-        for (int x = 0; x < PLAY_W; x++) {
-            /* mostly large shapes: a calm background */
-            float h = 0.72f * noise(x, y, 128) + 0.25f * noise(x, y, 32)
-                    + 0.03f * noise(x, y, 8);
-            int r, g, b;
-            if (h < 0.50f) {                    /* sea, darker when deep */
-                float t = h / 0.50f;
-                r = (int)(8 + 14 * t);
-                g = (int)(34 + 62 * t);
-                b = (int)(78 + 72 * t);
-            } else if (h < 0.515f) {            /* beach */
-                r = 96; g = 122; b = 96;
-            } else {                            /* land, brown when high */
-                float t = (h - 0.515f) / 0.30f;
-                if (t > 1) t = 1;
-                r = (int)(50 + 44 * t);
-                g = (int)(92 + 6 * t);
-                b = (int)(56 + 14 * t);
-            }
-            map_day[y * PLAY_W + x] = RGB(r, g, b);
-
-            int nr = r / 6, ng = g / 6, nb = b / 5 + 12;
-            /* city lights: a few bright points on low land */
-            if (h > 0.52f && h < 0.62f && (hash2(x + 9000, y) % 300) == 0) {
-                nr = 255; ng = 200; nb = 90;
-            }
-            map_night[y * PLAY_W + x] = RGB(nr, ng, nb);
-        }
-    }
-}
+/* ---------------- Ground ---------------- */
 
 static void draw_ground(const Game_t *g)
 {
-    /* 4x4 Bayer pattern: gives a soft edge between day and night */
-    static const uint8_t bayer[4][4] = {
-        {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-    const float soft = 40.0f;
+    const float soft = 56.0f;           /* width of the twilight */
+    /* behind the title the Earth turns slowly, by day */
+    float dist = g->screen == GS_TITLE ? 350.0f + fmodf(g->time * 9.0f, 400.0f) : g->dist;
     /* after a hit the ground jumps a few pixels */
     float shake = g->shake > 0 ? 6.0f * g->shake * sinf(g->shake * 70.0f) : 0.0f;
 
     for (int y = 0; y < PLAY_H; y++) {
-        float w = g->dist + (float)(SAT_Y - y) + ORBIT_LEN + shake;
-        int row = (int)w % MAP_H;
-        const uint16_t *day = map_day + row * PLAY_W;
-        const uint16_t *night = map_night + row * PLAY_W;
+        float w = dist + (float)(SAT_Y - y) + ORBIT_LEN + shake;
+        const uint16_t *day = Earth_Row((int)w % MAP_H, 0);
+        const uint16_t *night = Earth_Row((int)w % MAP_H, 1);
         uint16_t *out = Gfx_Row(y);
 
-        /* light: 0 = night, 16 = day, between = near the edge */
+        /* light: 0 = night, 32 = day, between = sunrise or sunset */
         float p = fmodf(w, ORBIT_LEN);
-        float light;
-        if (p < DAY_LEN) light = fminf(p, DAY_LEN - p) / soft;
-        else light = 0.0f;
-        int level = light >= 1.0f ? 16 : (int)(light * 16.0f);
+        float light = p < DAY_LEN ? fminf(p, DAY_LEN - p) / soft : 0.0f;
+        int level = light >= 1.0f ? 32 : (int)(light * 32.0f);
 
-        if (level == 16) memcpy(out, day, PLAY_W * 2);
+        if (level == 32) memcpy(out, day, PLAY_W * 2);
         else if (level == 0) memcpy(out, night, PLAY_W * 2);
-        else
+        else {
+            /* the low sun colours the ground orange */
+            int warm = (level < 16 ? level : 32 - level) * 5 / 8;
             for (int x = 0; x < PLAY_W; x++)
-                out[x] = bayer[(int)w & 3][x & 3] < level ? day[x] : night[x];
+                out[x] = Gfx_Mix(Gfx_Mix(night[x], day[x], level), RGB(255, 120, 50), warm);
+        }
     }
 }
 
 /* ---------------- Objects ---------------- */
 
-/* a glacier is a jagged 12-sided ice sheet shaped by its seed */
+/* A glacier is an ice mountain with 12 corners, shaped by its seed.
+   Each side is lit by its direction, with the sun in the upper left. */
 static void draw_glacier(const Game_t *g, const Glacier_t *gl)
 {
     enum { N = 12 };
     static const int8_t cs[N] = {64, 55, 32, 0, -32, -55, -64, -55, -32, 0, 32, 55};
     int x = (int)gl->x, y = (int)Game_ScreenY(g, gl->w), r = (int)gl->r;
     bool day = Game_IsDay(gl->w);
-    const uint16_t c[4] = {RGB(58, 128, 170), RGB(140, 200, 226),
-                           RGB(214, 236, 246), WHITE};
-    static const uint8_t size[4] = {100, 90, 76, 48};      /* percent */
-    int px[N], py[N];
+    int px[N], py[N], qx[N], qy[N], sx[N], sy[N];
 
-    for (int pass = 0; pass < 4; pass++) {
-        uint16_t col = day ? c[pass] : Gfx_Dim(Gfx_Dim(c[pass]));
-        for (int i = 0; i < N; i++) {
-            int rough = 74 + (int)((gl->seed >> (i * 2)) & 3) * 11;
-            int rr = r * rough * size[pass] / 100;         /* r * 100 */
-            px[i] = x - pass + rr * cs[i] / 5800;
-            py[i] = y - pass + rr * cs[(i + 9) % N] / 6400;
-        }
-        Gfx_FillPoly(px, py, N, col);
+    for (int i = 0; i < N; i++) {
+        int rr = r * (74 + (int)((gl->seed >> (i * 2)) & 3) * 11);
+        int dx = rr * cs[i] / 5800, dy = rr * cs[(i + 9) % N] / 6400;
+        px[i] = x + dx;                                    /* foot */
+        py[i] = y + dy;
+        qx[i] = x - 2 + dx * 46 / 100;                     /* edge of the top */
+        qy[i] = y - 3 + dy * 46 / 100;
+        sx[i] = x + 5 + dx * 108 / 100;                    /* shadow */
+        sy[i] = y + 6 + dy * 108 / 100;
     }
-    /* crevasses: broken blue lines across the ice */
-    uint16_t line = day ? RGB(96, 160, 200) : RGB(18, 28, 40);
-    for (int i = -1; i <= 1; i++) {
-        int yy = y + i * r / 3, k = (int)((gl->seed >> (8 + i * 3)) & 7);
-        Gfx_Line(x - r / 2, yy + 3, x - r / 6, yy - 2 + k / 2, line);
-        Gfx_Line(x - r / 6, yy - 2 + k / 2, x + r / 5, yy + 4, line);
-        Gfx_Line(x + r / 5, yy + 4, x + r / 2, yy - k, line);
+    if (day) Gfx_ShadowPoly(sx, sy, N);
+    for (int i = 0; i < N; i++) {
+        int j = (i + 1) % N;
+        /* -20 (away from the sun) .. 20 (facing it) */
+        int facing = -(cs[i] + cs[j] + cs[(i + 9) % N] + cs[(j + 9) % N]) * 20 / 180;
+        int t = 16 + facing + (int)((gl->seed >> (i + 5)) & 3) * 2 - 3;
+        uint16_t c = Gfx_Mix(RGB(62, 126, 176), RGB(236, 248, 255), t < 0 ? 0 : (t > 32 ? 32 : t));
+        int fx[4] = {px[i], px[j], qx[j], qx[i]}, fy[4] = {py[i], py[j], qy[j], qy[i]};
+        Gfx_FillPoly(fx, fy, 4, day ? c : Gfx_Mix(c, RGB(8, 16, 44), 23));
+    }
+    Gfx_FillPoly(qx, qy, N, day ? RGB(240, 250, 255) : RGB(74, 90, 122));
+    /* crevasses: blue cracks on the shaded side of the top */
+    uint16_t line = day ? RGB(120, 184, 222) : RGB(40, 56, 88);
+    for (int i = 0; i < 3; i++) {
+        int k = (int)((gl->seed >> (8 + i * 3)) & 7), yy = y - r / 4 + i * r / 5;
+        Gfx_Line(x - r / 4, yy + k / 2, x, yy - 1, line);
+        Gfx_Line(x, yy - 1, x + r / 5, yy + 3 - k / 3, line);
     }
     if (gl->lake) {                          /* swollen lake and village */
         bool on = gl->taken || ((int)(g->time * 6) & 1);
@@ -203,11 +151,19 @@ static void draw_station(const Game_t *g)
 
     Gfx_Circle(x, y, 85, g->linked ? GREEN : Gfx_Dim(GREEN));
     Gfx_Circle(x, y, 84, g->linked ? GREEN : Gfx_Dim(GREEN));
-    Gfx_FillRect(x - 9, y + 4, 18, 8, RGB(190, 195, 205));  /* building */
-    Gfx_FillRect(x - 2, y - 4, 4, 8, GREY);                 /* mast */
-    Gfx_FillCircle(x, y - 8, 7, WHITE);                     /* dish */
-    Gfx_FillCircle(x + 2, y - 10, 5, RGB(120, 140, 170));
-    Gfx_Line(x, y - 8, x + 7, y - 15, RED);
+    int sx[4] = {x - 12, x + 14, x + 24, x - 2}, sy[4] = {y + 12, y + 12, y + 20, y + 20};
+    Gfx_ShadowPoly(sx, sy, 4);
+    Gfx_FillRect(x - 13, y + 3, 26, 10, RGB(206, 210, 216));       /* house */
+    Gfx_FillRect(x - 13, y + 3, 26, 3, RGB(240, 244, 248));
+    Gfx_FillRect(x + 5, y + 6, 8, 7, RGB(150, 156, 168));
+    for (int i = 0; i < 3; i++) Gfx_FillRect(x - 10 + i * 5, y + 8, 3, 3, RGB(60, 120, 170));
+    Gfx_FillRect(x - 2, y - 5, 4, 9, GREY);                        /* mast */
+    Gfx_FillCircle(x, y - 10, 10, RGB(150, 160, 176));             /* dish */
+    Gfx_FillCircle(x - 1, y - 11, 9, WHITE);
+    Gfx_FillCircle(x + 1, y - 10, 7, RGB(196, 206, 220));
+    Gfx_FillCircle(x + 2, y - 9, 4, RGB(160, 174, 196));
+    Gfx_Line(x, y - 10, x + 6, y - 17, RED);
+    Gfx_FillCircle(x + 6, y - 17, 1, RED);
 }
 
 static void draw_debris(const Debris_t *d)
@@ -220,19 +176,21 @@ static void draw_debris(const Debris_t *d)
         Gfx_Line(x + 2, y, x + 2 - (int)(d->vx / 8), y - (int)(d->vy / 8), RGB(200, 160, 255));
     }
 
-    /* an uneven six-sided piece that turns */
-    Gfx_FillCircle(x, y, (int)(d->r * 0.75f), RGB(125, 118, 112));
+    /* an uneven six-sided piece that turns, brighter to the upper left */
     for (int i = 0; i < 6; i++) {
         float a = d->rot + i * 1.0472f;
-        float r = d->r * ((i & 1) ? 0.85f : 1.2f);
+        float r = d->r * ((i & 1) ? 0.9f : 1.25f);
         px[i] = x + (int)(r * cosf(a));
         py[i] = y + (int)(r * sinf(a));
     }
     for (int i = 0; i < 6; i++) {
         int j = (i + 1) % 6;
-        Gfx_Line(px[i], py[i], px[j], py[j], RGB(255, 150, 90));
-        Gfx_Line(x, y, px[i], py[i], RGB(85, 80, 78));
+        int fx[3] = {x, px[i], px[j]}, fy[3] = {y, py[i], py[j]};
+        int t = 16 - (px[i] + px[j] - 2 * x + py[i] + py[j] - 2 * y) * 6 / (int)d->r;
+        Gfx_FillPoly(fx, fy, 3, Gfx_Mix(RGB(66, 58, 60), RGB(214, 204, 196), t < 0 ? 0 : (t > 32 ? 32 : t)));
     }
+    for (int i = 0; i < 6; i++)                            /* warning rim */
+        Gfx_Line(px[i], py[i], px[(i + 1) % 6], py[(i + 1) % 6], RGB(255, 140, 70));
 }
 
 static void draw_satellite(const Game_t *g)
@@ -256,7 +214,7 @@ static void draw_satellite(const Game_t *g)
     uint16_t cam = g->flash > 0 ? WHITE : GREEN;
     for (int sx = -1; aim && sx <= 1; sx += 2)
         for (int sy = -1; sy <= 1; sy += 2) {
-            int cx = x + sx * 32, cy = y + sy * 27;
+            int cx = x + sx * 40, cy = y + sy * 30;
             Gfx_HLine(sx < 0 ? cx : cx - 9, cy, 10, cam);
             Gfx_VLine(cx, sy < 0 ? cy : cy - 9, 10, cam);
         }
@@ -273,6 +231,13 @@ static void draw_satellite(const Game_t *g)
         }
     }
 
+    if (sun) {                                         /* shadow on the ground */
+        int hx[4] = {x - 15, x + 39, x + 39, x - 15}, hy[4] = {y + 13, y + 13, y + 24, y + 24};
+        int bx[4] = {x + 3, x + 21, x + 21, x + 3}, by[4] = {y + 25, y + 25, y + 30, y + 30};
+        Gfx_ShadowPoly(hx, hy, 4);
+        Gfx_ShadowPoly(bx, by, 4);
+    }
+
     /* blink while it cannot be hit again */
     if (g->invuln > 0 && ((int)(g->invuln * 10) & 1)) return;
 
@@ -282,21 +247,29 @@ static void draw_satellite(const Game_t *g)
         Gfx_FillCircle(fx - (int)g->sat_dir * 5, y + 13, 2, RED);
     }
     for (int s = -1; s <= 1; s += 2) {                 /* solar panels */
-        int px = s < 0 ? x - 27 : x + 11;
-        Gfx_FillRect(px, y - 7, 17, 14, sun ? RGB(45, 95, 205) : RGB(25, 45, 95));
-        Gfx_Rect(px, y - 7, 17, 14, RGB(190, 200, 215));
-        Gfx_VLine(px + 5, y - 7, 14, RGB(120, 150, 210));
-        Gfx_VLine(px + 11, y - 7, 14, RGB(120, 150, 210));
+        int px = s < 0 ? x - 33 : x + 13;
+        Gfx_FillRect(s < 0 ? x - 13 : x + 10, y - 1, 4, 3, RGB(200, 205, 215));
+        Gfx_FillRect(px, y - 8, 21, 16, RGB(214, 222, 234));
+        for (int i = 0; i < 6; i++) {                  /* six cells, one glint */
+            int cx = px + 1 + i % 3 * 7 - i % 3 / 2, cy = y - 7 + i / 3 * 7;
+            uint16_t c = sun ? RGB(34, 82, 190) : RGB(22, 40, 92);
+            Gfx_FillRect(cx, cy, 6, 6 + i / 3, c);
+            Gfx_Line(cx, cy + 4, cx + 4, cy, sun ? RGB(96, 160, 245) : RGB(44, 70, 130));
+        }
     }
     if (g->shield > 0) {                               /* shield bubble */
-        Gfx_Circle(x, y, 32, RGB(190, 150, 255));
-        Gfx_Circle(x, y, 31 - ((int)(g->time * 12) & 3), RGB(140, 90, 230));
+        Gfx_Circle(x, y, 38, RGB(210, 180, 255));
+        Gfx_Circle(x, y, 37 - ((int)(g->time * 12) & 3), RGB(140, 90, 230));
     }
-    Gfx_FillRect(x - 10, y - 10, 21, 21, RGB(205, 165, 70));  /* body */
-    Gfx_Rect(x - 10, y - 10, 21, 21, RGB(255, 225, 150));
-    Gfx_FillCircle(x, y, 5, RGB(30, 34, 48));                 /* camera */
-    Gfx_FillCircle(x - 1, y - 1, 2, CYAN);
-    Gfx_VLine(x, y - 18, 8, WHITE);                           /* antenna */
+    Gfx_Button(x - 11, y - 11, 23, 23, RGB(255, 222, 130), RGB(170, 118, 40), RGB(110, 76, 30));
+    Gfx_Line(x - 8, y - 4, x - 3, y - 9, RGB(255, 246, 204));       /* gold foil */
+    Gfx_Line(x + 4, y + 9, x + 9, y + 3, RGB(228, 178, 84));
+    Gfx_FillCircle(x, y, 6, RGB(210, 214, 222));                    /* camera */
+    Gfx_FillCircle(x, y, 5, RGB(18, 24, 44));
+    Gfx_FillCircle(x, y, 3, RGB(30, 90, 160));
+    Gfx_FillCircle(x - 1, y - 1, 1, WHITE);
+    Gfx_VLine(x, y - 19, 8, WHITE);                                 /* antenna */
+    Gfx_FillCircle(x, y - 20, 1, ((int)(g->time * 2) & 1) ? RED : WHITE);
 }
 
 static void draw_pickup(const Game_t *g)
@@ -472,8 +445,7 @@ static void draw_fault(const Game_t *g)
     Gfx_Text(262, 66, s, &Font16, AMBER);
 
     for (int i = 0; i < KEY_COUNT; i++) {
-        Gfx_FillRect(KEY_X(i), KEY_Y, KEY_W, KEY_H, key[i]);
-        Gfx_Rect(KEY_X(i), KEY_Y, KEY_W, KEY_H, WHITE);
+        Gfx_Button(KEY_X(i), KEY_Y, KEY_W, KEY_H, Gfx_Mix(key[i], WHITE, 8), key[i], WHITE);
         snprintf(s, sizeof s, "%d", i + 1);
         Gfx_TextCentred(KEY_X(i) + KEY_W / 2, KEY_Y + 9, s, &Font24, WHITE);
     }
@@ -511,8 +483,8 @@ static void draw_album(const Game_t *g, int y)
         bool have = g->album >> i & 1;
         int x = 12 + i * 77;
         n += have;
-        Gfx_FillRect(x, y, 71, 18, have ? RGB(30, 80, 110) : PANEL);
-        Gfx_Rect(x, y, 71, 18, have ? RGB(255, 210, 70) : EDGE);
+        Gfx_Button(x, y, 71, 18, have ? RGB(44, 110, 150) : RGB(26, 36, 58),
+                   have ? RGB(24, 64, 96) : PANEL, have ? RGB(255, 210, 70) : EDGE);
         Gfx_TextCentred(x + 35, y + 4, have ? album[i].name : "?", &Font12, have ? WHITE : GREY);
     }
     char s[32];
@@ -527,7 +499,8 @@ static void draw_panel(const Game_t *g)
     char s[24];
     const int x = PLAY_W;
 
-    Gfx_FillRect(x, 0, LCD_W - x, LCD_H, PANEL);
+    for (int y = 0; y < LCD_H; y++)
+        Gfx_HLine(x, y, LCD_W - x, Gfx_Mix(RGB(30, 42, 68), RGB(10, 14, 26), y * 32 / LCD_H));
     Gfx_VLine(x, 0, LCD_H, EDGE);
 
     snprintf(s, sizeof s, "%d", g->score);
@@ -541,7 +514,8 @@ static void draw_panel(const Game_t *g)
     int pct = (int)(g->battery + 0.5f);
     uint16_t bc = pct < 10 ? RED : (pct < 30 ? AMBER : GREEN);
     Gfx_Rect(x + 7, 43, 82, 15, GREY);
-    Gfx_FillRect(x + 9, 45, 78 * pct / 100, 11, bc);
+    Gfx_FillRect(x + 9, 45, 78 * pct / 100, 11, Gfx_Mix(bc, PANEL, 8));
+    Gfx_FillRect(x + 9, 45, 78 * pct / 100, 4, Gfx_Mix(bc, WHITE, 10));
     snprintf(s, sizeof s, "%d%%", pct);
     Gfx_TextCentred(x + 48, 45, s, &Font12, pct > 58 ? PANEL : WHITE);
 
@@ -571,20 +545,20 @@ static void draw_panel(const Game_t *g)
 
     /* SHIELD button: the bar shows the time left */
     bool can = !g->safe_mode;
-    Gfx_FillRect(BTN_X, SHIELD_Y, BTN_W, SHIELD_H, can ? RGB(90, 60, 150) : RGB(45, 52, 66));
+    Gfx_Button(BTN_X, SHIELD_Y, BTN_W, SHIELD_H, can ? RGB(132, 92, 214) : RGB(58, 66, 82),
+               can ? RGB(66, 40, 122) : RGB(38, 44, 56), can ? RGB(200, 170, 255) : GREY);
     if (g->shield > 0) {
-        int len = (int)(BTN_W * g->shield / (2.5f + g->level[UP_SHIELD]));
-        Gfx_FillRect(BTN_X, SHIELD_Y, len > BTN_W ? BTN_W : len, SHIELD_H, RGB(165, 110, 250));
+        int len = (int)((BTN_W - 12) * g->shield / (2.5f + g->level[UP_SHIELD]));
+        Gfx_FillRect(BTN_X + 6, SHIELD_Y + 34, len > BTN_W - 12 ? BTN_W - 12 : len, 5, WHITE);
     }
-    Gfx_Rect(BTN_X, SHIELD_Y, BTN_W, SHIELD_H, can ? RGB(200, 170, 255) : GREY);
     Gfx_TextCentred(BTN_X + BTN_W / 2, SHIELD_Y + 15, "SHIELD", &Font16, WHITE);
 
     /* PHOTO button: grey when the camera cannot be used */
     bool ready = !g->safe_mode && sun && g->fault != FT_CAMERA && g->mem_used < g->mem_size;
-    uint16_t face = g->flash > 0 ? WHITE : (ready ? RGB(20, 105, 160) : RGB(45, 52, 66));
+    uint16_t face = g->flash > 0 ? WHITE : (ready ? RGB(24, 116, 180) : RGB(48, 56, 70));
     int cx = BTN_X + BTN_W / 2;
-    Gfx_FillRect(BTN_X, PHOTO_Y, BTN_W, PHOTO_H, face);
-    Gfx_Rect(BTN_X, PHOTO_Y, BTN_W, PHOTO_H, ready ? CYAN : GREY);
+    Gfx_Button(BTN_X, PHOTO_Y, BTN_W, PHOTO_H, Gfx_Mix(face, WHITE, ready ? 9 : 3),
+               Gfx_Mix(face, PANEL, 12), ready ? CYAN : GREY);
     Gfx_FillRect(cx - 16, PHOTO_Y + 13, 32, 20, WHITE);    /* camera icon */
     Gfx_FillRect(cx - 6, PHOTO_Y + 9, 12, 5, WHITE);
     Gfx_FillCircle(cx, PHOTO_Y + 23, 7, face == WHITE ? CYAN : face);
@@ -629,6 +603,10 @@ static void draw_message(const Game_t *g)
     case EV_BOSS_DOWN: strcpy(s, "Rocket stage broken!"); c = GREEN; break;
     case EV_FIXED:     strcpy(s, "Computer recovered"); c = GREEN; break;
     case EV_WATCHDOG:  strcpy(s, "Watchdog restart: -15% power"); c = AMBER; break;
+    case EV_NEW_ORBIT:
+        snprintf(s, sizeof s, "Orbit %d: a little faster", g->orbit);
+        c = CYAN;
+        break;
     case EV_MISSION:   strcpy(s, "Mission complete!"); c = GREEN; break;
     default: break;
     }
@@ -671,7 +649,11 @@ static void draw_info(const Game_t *g)
 
 static void draw_title(const Game_t *g)
 {
-    Gfx_Shade(0, 0, LCD_W, LCD_H);
+    const int cx[4] = {0, LCD_W, LCD_W, 0}, cy[4] = {0, 0, LCD_H, LCD_H};
+    Gfx_ShadowPoly(cx, cy, 4);                 /* the Earth stays visible */
+    Gfx_Shade(PLAY_W, 0, LCD_W - PLAY_W, LCD_H);
+    Gfx_Shade(60, 74, 360, 82);
+    Gfx_TextCentred(242, 20, "GLACIER GUARDIAN", &Font24, PANEL);
     Gfx_TextCentred(240, 18, "GLACIER GUARDIAN", &Font24, WHITE);
     Gfx_TextCentred(240, 44, "A CubeSat mission on STM32F746", &Font12, CYAN);
     Gfx_TextCentred(240, 80, "1. Touch the map to steer", &Font16, WHITE);
@@ -706,9 +688,7 @@ static void draw_upgrades(const Game_t *g)
     for (int i = 0; i < 3; i++) {
         Upgrade_t u = g->offer[i];
         int x = CARD_X(i), cx = x + CARD_W / 2;
-        Gfx_FillRect(x, CARD_Y, CARD_W, CARD_H, PANEL);
-        Gfx_Rect(x, CARD_Y, CARD_W, CARD_H, col[u]);
-        Gfx_Rect(x + 1, CARD_Y + 1, CARD_W - 2, CARD_H - 2, col[u]);
+        Gfx_Button(x, CARD_Y, CARD_W, CARD_H, RGB(48, 64, 98), PANEL, col[u]);
         Gfx_FillCircle(cx, CARD_Y + 28, 16, col[u]);
         s[0] = name[u][0]; s[1] = 0;
         Gfx_TextCentred(cx, CARD_Y + 17, s, &Font24, PANEL);
@@ -747,6 +727,20 @@ static void draw_over(const Game_t *g)
     Gfx_TextCentred(240, 140, s, &Font12, GREY);
     draw_album(g, 184);
     Gfx_TextCentred(240, 228, "TAP TO FLY AGAIN", &Font20, AMBER);
+}
+
+/* shown while earth.c makes the map */
+void Render_Loading(uint16_t *framebuffer, int percent)
+{
+    Gfx_SetTarget(framebuffer);
+    Gfx_SetClip(0, LCD_W);
+    if (percent == 0) {
+        Gfx_FillRect(0, 0, LCD_W, LCD_H, PANEL);
+        Gfx_TextCentred(240, 90, "GLACIER GUARDIAN", &Font24, WHITE);
+        Gfx_TextCentred(240, 124, "Drawing the Earth...", &Font16, CYAN);
+        Gfx_Rect(118, 156, 244, 14, EDGE);
+    }
+    Gfx_FillRect(120, 158, 240 * percent / 100, 10, CYAN);
 }
 
 void Render_Frame(const Game_t *g, uint16_t *framebuffer)
