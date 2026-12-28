@@ -1,0 +1,11 @@
+# Renode script: run the firmware on a simulated STM32F746G-DISCO.
+# From the project folder:   renode Simulation/run.resc
+# A window with the 480 x 272 LCD opens; click it to touch the screen.
+using sysbus
+mach create "disco"
+machine LoadPlatformDescription $ORIGIN/disco.repl
+ltdc FramesPerVirtualSecond 60
+sysbus LoadELF $ORIGIN/../Release/GlacierGuardian.elf
+showAnalyzer usart1
+showAnalyzer ltdc
+start

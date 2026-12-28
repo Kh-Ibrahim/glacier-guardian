@@ -1,0 +1,8 @@
+* text=auto
+Drivers/** linguist-vendored
+Middlewares/** linguist-vendored
+Utilities/** linguist-vendored
+Startup/** linguist-vendored
+*.png binary
+*.gif binary
+*.bin binary
