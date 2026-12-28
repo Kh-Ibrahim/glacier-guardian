@@ -9,14 +9,14 @@ from System import Array, Byte
 from System.IO import File
 
 STEP = 0.04          # simulated seconds between two decisions
-SAT_Y, PLAY_W, ORBIT, DAY = 200, 384, 1600.0, 1000.0
+SAT_Y, PLAY_W, ORBIT, DAY = 200, 384, 1300.0, 850.0
 NAMES = ["none", "photo", "blank", "dark", "full", "sent", "hit", "safe_on",
          "safe_off", "new_orbit", "recycled", "cell", "repair", "flare",
          "lost", "mission", "sharp", "blurred", "album", "lake", "warn", "saved",
          "flooded", "boss", "bounce", "boss_hit", "boss_down", "fault", "key",
          "wrong", "fixed", "watchdog"]
 KEY_X, KEY_Y = [68, 150, 232, 314], 248       # middle of the four reset keys
-SCREENS = ["title", "play", "upgrade", "over"]
+SCREENS = ["title", "play", "upgrade", "over", "info"]
 
 
 def mc_play(seconds, folder, mode="play"):
@@ -64,16 +64,16 @@ def mc_play(seconds, folder, mode="play"):
             log.flush()
             last_event = event
             seen[name] = seen.get(name, 0) + 1
-            wait = 6
+            wait = 20 if screen == 4 else 6
         else:
             wait -= 1
-        if wait == 0 and seen[name] <= 3:      # let the scene settle first
+        if wait == 0 and seen[name] <= 6:      # let the scene settle first
             picture("ev_%s_%d" % (name, seen[name]))
         if int(t / STEP) % 3 == 0:             # every 0.12 s, for the video
             picture("f_%05d" % shot)
             shot += 1
 
-        if held and not (focusing and screen == 1 and f32(G + off["focus"]) < 0.6):
+        if held and not (focusing and screen == 1 and f32(G + off["focus"]) < 0.8):
             if focusing and seen.get("focus", 0) < 4:    # the ring is green now
                 seen["focus"] = seen.get("focus", 0) + 1
                 picture("ev_focus_%d" % seen["focus"])
@@ -113,7 +113,7 @@ def mc_play(seconds, folder, mode="play"):
         s = G + off["station"]
         station = u8(s) != 0
         sx, sw = f32(s + off["st_x"]), f32(s + off["st_w"])
-        if station and (used or warned) and abs(sw - dist) < (170 if warned else 90): want = sx
+        if station and (used or warned) and abs(sw - dist) < (200 if warned else 90): want = sx
         elif target and (used < size or target[3]): want = target[0]
         elif station: want = sx
         p = G + off["pickup"]
@@ -129,11 +129,11 @@ def mc_play(seconds, folder, mode="play"):
             if not u8(a) or u8(a + off["d_bounced"]): continue
             y, vy = f32(a + off["d_y"]), f32(a + off["d_vy"])
             eta = (SAT_Y - y) / vy
-            if eta < 0 or eta > 0.9: continue
+            if eta < 0 or eta > 1.2: continue
             px = f32(a + off["d_x"]) + f32(a + off["d_vx"]) * eta
             if abs(px - x) < 32:
                 if f32(G + off["shield"]) > 0: continue
-                if batt > (18 if boss else 45) and eta < 0.4: shield = True
+                if batt > (18 if boss else 45) and eta < 0.45: shield = True
                 if boss and batt > 18: continue        # wait and bounce it back
                 want = x - 60 if px > x else x + 60
                 if want < 40: want = x + 80
@@ -160,8 +160,8 @@ def mc_play(seconds, folder, mode="play"):
             if not down: touch.Press(0); down = True
         if target and not held and lit(dist) and batt > 22 and (used < size or target[3]) \
                 and abs(target[0] - x) < target[2]:
-            eta = (target[1] - dist) / min(80.0, 40.0 + 4 * (i32(G + off["orbit"]) - 1))
-            if 0.5 < eta < 0.66 and not boss:   # hold PHOTO for a focus shot
+            eta = (target[1] - dist) / min(42.0, 27.0 + 1.5 * (i32(G + off["orbit"]) - 1))
+            if 0.7 < eta < 0.86 and not boss:   # hold PHOTO for a focus shot
                 button.OnGPIO(11, True)
                 held = focusing = True
             elif abs(eta) < 0.12:               # or just a short press

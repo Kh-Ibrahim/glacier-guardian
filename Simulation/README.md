@@ -19,7 +19,7 @@ Renode monitor (use full paths):
     ltdc FramesPerVirtualSecond 60
     sysbus.usart1 CreateFileBackend @<folder>/uart.txt true
     sysbus LoadELF @<project>/build/GlacierGuardian.elf
-    play 180 "<folder>" "play"
+    play 250 "<folder>" "play"
 
 The simulator has no audio codec, so the firmware reports `sound: off` and plays on without sound.
 The pictures are raw RGB565, 480 x 272 pixels.

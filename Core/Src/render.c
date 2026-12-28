@@ -63,8 +63,9 @@ void Render_BuildMaps(uint16_t *memory)
 
     for (int y = 0; y < MAP_H; y++) {
         for (int x = 0; x < PLAY_W; x++) {
-            float h = 0.55f * noise(x, y, 128) + 0.28f * noise(x, y, 32)
-                    + 0.17f * noise(x, y, 8);
+            /* mostly large shapes: a calm background */
+            float h = 0.72f * noise(x, y, 128) + 0.25f * noise(x, y, 32)
+                    + 0.03f * noise(x, y, 8);
             int r, g, b;
             if (h < 0.50f) {                    /* sea, darker when deep */
                 float t = h / 0.50f;
@@ -72,19 +73,19 @@ void Render_BuildMaps(uint16_t *memory)
                 g = (int)(34 + 62 * t);
                 b = (int)(78 + 72 * t);
             } else if (h < 0.515f) {            /* beach */
-                r = 176; g = 164; b = 118;
+                r = 96; g = 122; b = 96;
             } else {                            /* land, brown when high */
                 float t = (h - 0.515f) / 0.30f;
                 if (t > 1) t = 1;
-                r = (int)(52 + 96 * t);
-                g = (int)(104 + 8 * t);
-                b = (int)(58 + 26 * t);
+                r = (int)(50 + 44 * t);
+                g = (int)(92 + 6 * t);
+                b = (int)(56 + 14 * t);
             }
             map_day[y * PLAY_W + x] = RGB(r, g, b);
 
             int nr = r / 6, ng = g / 6, nb = b / 5 + 12;
             /* city lights: a few bright points on low land */
-            if (h > 0.52f && h < 0.62f && (hash2(x + 9000, y) % 90) == 0) {
+            if (h > 0.52f && h < 0.62f && (hash2(x + 9000, y) % 300) == 0) {
                 nr = 255; ng = 200; nb = 90;
             }
             map_night[y * PLAY_W + x] = RGB(nr, ng, nb);
@@ -199,10 +200,9 @@ static void draw_glacier(const Game_t *g, const Glacier_t *gl)
 static void draw_station(const Game_t *g)
 {
     int x = (int)g->station.x, y = (int)Game_ScreenY(g, g->station.w);
-    int pulse = (int)(g->time * 40.0f) % 85;
 
     Gfx_Circle(x, y, 85, g->linked ? GREEN : Gfx_Dim(GREEN));
-    Gfx_Circle(x, y, pulse, Gfx_Dim(GREEN));
+    Gfx_Circle(x, y, 84, g->linked ? GREEN : Gfx_Dim(GREEN));
     Gfx_FillRect(x - 9, y + 4, 18, 8, RGB(190, 195, 205));  /* building */
     Gfx_FillRect(x - 2, y - 4, 4, 8, GREY);                 /* mast */
     Gfx_FillCircle(x, y - 8, 7, WHITE);                     /* dish */
@@ -245,9 +245,16 @@ static void draw_satellite(const Game_t *g)
         for (int k = -1; k <= 1; k++) Gfx_Line(x + k, y, sx + k, sy - 8, GREEN);
     }
 
-    /* what the camera sees: four corners around the satellite */
-    uint16_t cam = g->flash > 0 ? WHITE : (g->safe_mode ? RED : CYAN);
-    for (int sx = -1; sx <= 1; sx += 2)
+    /* four corners appear when a photo of the ice would be good */
+    bool aim = g->flash > 0;
+    for (int i = 0; i < MAX_GLACIERS && sun; i++) {
+        const Glacier_t *gl = &g->glacier[i];
+        float dx = gl->x - g->sat_x, dy = gl->w - g->dist;
+        if (gl->active && !gl->taken &&
+            dx * dx + dy * dy < gl->r * gl->r * 0.6f) aim = true;
+    }
+    uint16_t cam = g->flash > 0 ? WHITE : GREEN;
+    for (int sx = -1; aim && sx <= 1; sx += 2)
         for (int sy = -1; sy <= 1; sy += 2) {
             int cx = x + sx * 32, cy = y + sy * 27;
             Gfx_HLine(sx < 0 ? cx : cx - 9, cy, 10, cam);
@@ -388,7 +395,7 @@ static void draw_effects(const Game_t *g)
         if (age > 0.6f) continue;
         bool hot = f->kind == FX_BREAK;
         int far = (int)(age * (hot ? 90 : 60));
-        for (int k = 0; k < 10; k++) {                 /* flying sparks */
+        for (int k = 0; k < (hot ? 10 : 6); k++) {     /* flying sparks */
             float a = k * 0.628f + i;
             int d = far * (6 + (k * 5 & 3)) / 8;
             Gfx_FillCircle(x + (int)(d * cosf(a)), y + (int)(d * sinf(a)), hot ? 3 : 2,
@@ -403,7 +410,7 @@ static void draw_flood(const Game_t *g)
 {
     const Flood_t *f = &g->flood;
     if (!f->active && f->show <= 0) return;
-    enum { X = 268, Y = 36, W = 110, H = 62 };
+    enum { X = 268, Y = 40, W = 110, H = 62 };
     char s[24];
     float full = f->active ? 1.0f - f->left / f->total : (f->saved ? 0.35f : 1.0f);
     bool gone = !f->active && !f->saved;
@@ -436,12 +443,6 @@ static void draw_flood(const Game_t *g)
     else strcpy(s, f->saved ? "SAVED" : "FLOODED");
     Gfx_Shade(X, Y + H, W, 15);
     Gfx_TextCentred(X + W / 2, Y + H + 2, s, &Font12, c);
-    if (f->active) {                                                   /* what to do */
-        const char *t = f->warned ? "Now reach a ground station" : "Photograph the lake";
-        int w = (int)strlen(t) * Font12.Width + 12;
-        Gfx_Shade(6, 36, w, 16);
-        Gfx_Text(12, 38, t, &Font12, f->warned ? GREEN : AMBER);
-    }
 }
 
 /* the reset keys; the next one to press is lit in the order line */
@@ -478,41 +479,28 @@ static void draw_fault(const Game_t *g)
     }
 }
 
-/* the first orbit explains itself: one hint at a time */
-static void draw_hint(const Game_t *g)
+/* the player's next step, or NULL if there is nothing to say */
+static const char *next_step(const Game_t *g)
 {
-    if (g->orbit != 1 || g->photos_sent >= 3 || g->event == EV_ALBUM) return;
-    const char *t = NULL;
-    bool day = Game_IsDay(g->dist);
+    if (g->flood.active)
+        return g->flood.warned ? "Now reach a ground station" : "Photograph the lake";
+    if (g->boss.active) return "SHIELD bounces the pieces back";
+    if (g->flare_warn > 0 || g->flare > 0) return "Stay in the safe zone";
+    if (g->orbit != 1 || g->photos_sent >= 3 || g->focus > 0.12f) return NULL;
 
-    for (int i = 0; i < MAX_GLACIERS && day; i++) {
+    /* the first orbit explains itself, one step at a time */
+    if (g->station.active && g->mem_used && fabsf(g->station.w - g->dist) < 170)
+        return g->linked ? "Sending photos, stay close" : "Fly into the green circle";
+    if (!Game_IsDay(g->dist)) return "Night: no sun, no photos";
+    if (g->mem_used >= g->mem_size) return NULL;
+    for (int i = 0; i < MAX_GLACIERS; i++) {
         const Glacier_t *gl = &g->glacier[i];
         float ahead = gl->w - g->dist;
         if (!gl->active || gl->taken || ahead < -15 || ahead > 190) continue;
-        if (g->mem_used >= g->mem_size) break;
-        if (fabsf(gl->x - g->sat_x) > 14) t = "Touch the map under the ice";
-        else if (ahead > 14) t = "Good, wait for the ice";
-        else t = "Press PHOTO now!";
-        break;
+        if (fabsf(gl->x - g->sat_x) > 14) return "Touch the map under the ice";
+        return ahead > 14 ? "Good, wait for the ice" : "Press PHOTO now!";
     }
-    if (g->station.active && g->mem_used && fabsf(g->station.w - g->dist) < 170)
-        t = g->linked ? "Sending photos, stay close" : "Fly into the green circle";
-    if (!t && !day) t = "Night: no sun, no photos";
-    if (!t) return;
-    int w = (int)strlen(t) * Font16.Width + 16;
-    Gfx_Shade(PLAY_W / 2 - w / 2, 34, w, 20);
-    Gfx_TextCentred(PLAY_W / 2, 37, t, &Font16, AMBER);
-}
-
-/* a real glacier was photographed: its line from the album */
-static void draw_fact(const Game_t *g)
-{
-    if (g->fact_left <= 0) return;
-    char s[64];
-    snprintf(s, sizeof s, "%s: %s", album[g->fact].name, album[g->fact].fact);
-    int w = (int)strlen(s) * Font12.Width + 12;
-    Gfx_Shade(PLAY_W / 2 - w / 2, PLAY_H - 42, w, 18);
-    Gfx_TextCentred(PLAY_W / 2, PLAY_H - 39, s, &Font12, RGB(255, 210, 70));
+    return NULL;
 }
 
 /* one row of the album; names that are still missing stay hidden */
@@ -579,9 +567,6 @@ static void draw_panel(const Game_t *g)
     if (g->safe_mode) {
         Gfx_FillRect(x + 4, 138, 88, 15, RED);
         Gfx_TextCentred(x + 48, 140, "SAFE MODE", &Font12, WHITE);
-    } else if (g->linked) {
-        Gfx_FillRect(x + 4, 138, 88, 15, RGB(20, 110, 60));
-        Gfx_TextCentred(x + 48, 140, "LINK UP", &Font12, WHITE);
     }
 
     /* SHIELD button: the bar shows the time left */
@@ -614,6 +599,7 @@ static void draw_mission(const Game_t *g)
     char s[48];
     bool won = g->done >= g->goal;
 
+    if (g->flood.active || g->boss.active) return;     /* the event says it all */
     if (won) snprintf(s, sizeof s, "MISSION COMPLETE");
     else snprintf(s, sizeof s, "MISSION: %s %d/%d", text[g->mission], g->done, g->goal);
     int w = (int)strlen(s) * Font12.Width + 12;
@@ -621,59 +607,66 @@ static void draw_mission(const Game_t *g)
     Gfx_Text(10, PLAY_H - 18, s, &Font12, won ? GREEN : WHITE);
 }
 
+/* the game has one text line. News comes first, then the album,
+   then the next step. Small events only make a sound. */
 static void draw_message(const Game_t *g)
 {
-    char s[40] = "";
+    char s[64] = "";
     uint16_t c = WHITE;
+    const uint16_t gold = RGB(255, 210, 70);
 
     switch (g->event) {
-    case EV_PHOTO:
-        snprintf(s, sizeof s, "%s +%d IN MEMORY",
-                 g->event_val >= 30 ? "GREAT" : "PHOTO", g->event_val);
-        c = CYAN; break;
-    case EV_BLANK:     strcpy(s, "BLANK PHOTO"); c = AMBER; break;
-    case EV_DARK:      strcpy(s, "TOO DARK FOR PHOTOS"); c = AMBER; break;
-    case EV_FULL:      strcpy(s, "MEMORY FULL"); c = AMBER; break;
-    case EV_SENT:      snprintf(s, sizeof s, "SENT TO EARTH +%d", g->event_val);
-                       c = GREEN; break;
-    case EV_HIT:       strcpy(s, "DEBRIS HIT!"); c = RED; break;
-    case EV_SAFE_ON:   strcpy(s, "LOW POWER: SAFE MODE"); c = RED; break;
-    case EV_SAFE_OFF:  strcpy(s, "POWER RESTORED"); c = GREEN; break;
-    case EV_NEW_ORBIT: snprintf(s, sizeof s, "ORBIT %d: ICE IS SHRINKING", g->event_val);
-                       break;
-    case EV_RECYCLED:  strcpy(s, "DEBRIS RECYCLED +10"); c = GREEN; break;
-    case EV_CELL:      strcpy(s, "BATTERY CELL +25%"); c = GREEN; break;
-    case EV_REPAIR:    strcpy(s, "HULL REPAIRED"); c = GREEN; break;
-    case EV_FLARE:     strcpy(s, "SOLAR FLARE! FIND SHELTER"); c = AMBER; break;
-    case EV_LOST:      strcpy(s, "RADIATION: PHOTO LOST"); c = RED; break;
-    case EV_MISSION:   snprintf(s, sizeof s, "MISSION COMPLETE +%d", g->event_val);
-                       c = GREEN; break;
-    case EV_SHARP:     snprintf(s, sizeof s, "IN FOCUS! +%d IN MEMORY", g->event_val);
-                       c = GREEN; break;
-    case EV_BLURRED:   strcpy(s, "BLURRED: LET GO EARLIER"); c = AMBER; break;
-    case EV_ALBUM:     snprintf(s, sizeof s, "KARAKORAM ALBUM +%d", g->event_val);
-                       c = RGB(255, 210, 70); break;
-    case EV_LAKE:      strcpy(s, "GLACIAL LAKE IS SWELLING!"); c = RED; break;
-    case EV_WARN:      strcpy(s, "WARNING READY TO SEND"); c = GREEN; break;
-    case EV_SAVED:     snprintf(s, sizeof s, "VILLAGE SAVED +%d", g->event_val);
-                       c = GREEN; break;
-    case EV_FLOODED:   strcpy(s, "TOO LATE FOR THE VILLAGE"); c = RED; break;
-    case EV_BOSS:      strcpy(s, "DEAD ROCKET STAGE AHEAD!"); c = RED; break;
-    case EV_BOUNCE:    strcpy(s, "BOUNCED BACK! BATTERY +5%"); c = RGB(190, 150, 255); break;
-    case EV_BOSS_HIT:  strcpy(s, "DIRECT HIT!"); c = AMBER; break;
-    case EV_BOSS_DOWN: snprintf(s, sizeof s, "ROCKET STAGE BROKEN +%d", g->event_val);
-                       c = GREEN; break;
-    case EV_FAULT:     strcpy(s, "RADIATION UPSET!"); c = RED; break;
-    case EV_KEY:       strcpy(s, "RESETTING..."); c = CYAN; break;
-    case EV_WRONG:     strcpy(s, "WRONG KEY, START AGAIN"); c = AMBER; break;
-    case EV_FIXED:     snprintf(s, sizeof s, "COMPUTER RECOVERED +%d", g->event_val);
-                       c = GREEN; break;
-    case EV_WATCHDOG:  strcpy(s, "WATCHDOG RESTART -15%"); c = AMBER; break;
-    default: return;
+    case EV_BLANK:     strcpy(s, "No ice in this photo"); c = AMBER; break;
+    case EV_BLURRED:   strcpy(s, "Blurred: let go earlier"); c = AMBER; break;
+    case EV_DARK:      strcpy(s, "Too dark for photos"); c = AMBER; break;
+    case EV_FULL:      strcpy(s, "Photo memory is full"); c = AMBER; break;
+    case EV_HIT:       strcpy(s, "Debris hit!"); c = RED; break;
+    case EV_LOST:      strcpy(s, "Radiation: photo lost"); c = RED; break;
+    case EV_SAFE_ON:   strcpy(s, "Low power: safe mode"); c = RED; break;
+    case EV_SAFE_OFF:  strcpy(s, "Power is back"); c = GREEN; break;
+    case EV_SAVED:     strcpy(s, "Village saved!"); c = GREEN; break;
+    case EV_FLOODED:   strcpy(s, "Too late for the village"); c = RED; break;
+    case EV_BOSS_DOWN: strcpy(s, "Rocket stage broken!"); c = GREEN; break;
+    case EV_FIXED:     strcpy(s, "Computer recovered"); c = GREEN; break;
+    case EV_WATCHDOG:  strcpy(s, "Watchdog restart: -15% power"); c = AMBER; break;
+    case EV_MISSION:   strcpy(s, "Mission complete!"); c = GREEN; break;
+    default: break;
     }
-    int w = (int)strlen(s) * Font16.Width + 16;
+    const sFONT *f = &Font16;
+    if (!s[0] && g->fact_left > 0 && !g->flood.active) {
+        snprintf(s, sizeof s, "%s: %s", album[g->fact].name, album[g->fact].fact);
+        c = gold;
+        f = &Font12;
+    }
+    if (!s[0]) {
+        const char *step = next_step(g);
+        if (!step) return;
+        strcpy(s, step);
+    }
+    int w = (int)strlen(s) * f->Width + 16;
     Gfx_Shade(PLAY_W / 2 - w / 2, 8, w, 22);
-    Gfx_TextCentred(PLAY_W / 2, 12, s, &Font16, c);
+    Gfx_TextCentred(PLAY_W / 2, f == &Font16 ? 12 : 14, s, f, c);
+}
+
+/* the game waits while this card explains something new */
+static void draw_info(const Game_t *g)
+{
+    static const struct { const char *title, *a, *b; } card[] = {
+        [INFO_DEBRIS] = {"SPACE DEBRIS", "Fly around it, or tap SHIELD", "to turn it into points"},
+        [INFO_LAKE] = {"FLOOD RISK", "1. Photograph the lake", "2. Fly to a ground station"},
+        [INFO_BOSS] = {"DEAD ROCKET STAGE", "It throws pieces at you", "SHIELD bounces them back"},
+        [INFO_FAULT] = {"COMPUTER FAULT", "Radiation upset the computer", "Tap the keys in order"},
+        [INFO_FLARE] = {"SOLAR FLARE", "Fly between the two lines", "and stay there"},
+        [INFO_FOCUS] = {"FOCUS SHOT", "Hold PHOTO above the ice", "Let go when the ring is green"}};
+
+    Gfx_Shade(0, 0, LCD_W, LCD_H);
+    Gfx_FillRect(50, 56, 380, 160, PANEL);
+    Gfx_Rect(50, 56, 380, 160, AMBER);
+    Gfx_Rect(51, 57, 378, 158, AMBER);
+    Gfx_TextCentred(240, 72, card[g->info].title, &Font24, AMBER);
+    Gfx_TextCentred(240, 112, card[g->info].a, &Font16, WHITE);
+    Gfx_TextCentred(240, 134, card[g->info].b, &Font16, WHITE);
+    if (g->time > 0.5f) Gfx_TextCentred(240, 182, "TAP TO CONTINUE", &Font16, CYAN);
 }
 
 static void draw_title(const Game_t *g)
@@ -681,11 +674,9 @@ static void draw_title(const Game_t *g)
     Gfx_Shade(0, 0, LCD_W, LCD_H);
     Gfx_TextCentred(240, 18, "GLACIER GUARDIAN", &Font24, WHITE);
     Gfx_TextCentred(240, 44, "A CubeSat mission on STM32F746", &Font12, CYAN);
-    Gfx_TextCentred(240, 72, "Touch the map to steer", &Font16, WHITE);
-    Gfx_TextCentred(240, 92, "Tap PHOTO above the ice, or hold it", &Font16, WHITE);
-    Gfx_TextCentred(240, 110, "and let go when the ring is green", &Font16, WHITE);
-    Gfx_TextCentred(240, 130, "Send photos at a ground station", &Font16, WHITE);
-    Gfx_TextCentred(240, 150, "SHIELD turns debris into points", &Font16, WHITE);
+    Gfx_TextCentred(240, 80, "1. Touch the map to steer", &Font16, WHITE);
+    Gfx_TextCentred(240, 106, "2. Tap PHOTO above the ice", &Font16, WHITE);
+    Gfx_TextCentred(240, 132, "3. Fly to a ground station", &Font16, WHITE);
     draw_album(g, 196);
     if (((int)(g->time * 2) & 1) == 0)
         Gfx_TextCentred(240, 236, "TAP TO LAUNCH", &Font20, AMBER);
@@ -730,9 +721,9 @@ static void draw_upgrades(const Game_t *g)
         }
     }
     /* what waits in the next orbit */
-    const char *next = "Next: a lake may burst. Photograph it, then reach a station";
-    if (g->orbit % 3 == 0) next = "Next: a dead rocket stage. SHIELD bounces its pieces back";
-    Gfx_TextCentred(240, 230, next, &Font12, CYAN);
+    static const char *const next[4] = {"Next orbit: a lake may burst", "Next orbit: a dead rocket stage",
+                                        "Next orbit: a computer fault", "Next orbit: a solar flare"};
+    Gfx_TextCentred(240, 230, next[(g->orbit + 2) % 4], &Font12, CYAN);
     if (((int)(g->time * 2) & 1) == 0)
         Gfx_TextCentred(240, 248, "TAP A CARD", &Font16, AMBER);
 }
@@ -766,7 +757,7 @@ void Render_Frame(const Game_t *g, uint16_t *framebuffer)
     for (int i = 0; i < MAX_GLACIERS; i++)
         if (g->glacier[i].active) draw_glacier(g, &g->glacier[i]);
     if (g->station.active) draw_station(g);
-    if (g->screen == GS_PLAY) {
+    if (g->screen == GS_PLAY || g->screen == GS_INFO) {
         draw_flare(g);
         if (g->boss.active) draw_boss(g);
         if (g->pickup.active) draw_pickup(g);
@@ -777,15 +768,14 @@ void Render_Frame(const Game_t *g, uint16_t *framebuffer)
         if (g->fault) draw_fault(g);
         else {
             draw_mission(g);
-            draw_fact(g);
             draw_flood(g);
-            draw_hint(g);
+            draw_message(g);
         }
-        draw_message(g);
     }
     Gfx_SetClip(0, LCD_W);
     draw_panel(g);
     if (g->screen == GS_TITLE) draw_title(g);
+    if (g->screen == GS_INFO) draw_info(g);
     if (g->screen == GS_UPGRADE) draw_upgrades(g);
     if (g->screen == GS_OVER) draw_over(g);
 }

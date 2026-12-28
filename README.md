@@ -34,11 +34,12 @@ from glacial floods, fill an album of real Karakoram glaciers, and fight a dead 
 - Below 10 % battery the satellite enters **safe mode** until it is back above 25 %.
 - With the shield on, debris gives 10 points. Without it, a hit costs one of three hull points.
 - During a **solar flare**, stay inside the safe zone or use the shield.
-- **Glacial lake** (from orbit 2): photograph it, then reach a ground station before the countdown ends.
+- From orbit 2, each orbit has **one special event**. A card explains it the first time.
+- **Glacial lake**: photograph it, then reach a ground station before the countdown ends.
 - **Gold ring:** a real glacier. Photograph it to add it to the album.
-- **Rocket stage** (every third orbit): use the shield to bounce its pieces back until it breaks.
-- **Radiation upset** (from orbit 3): steering is reversed or the camera freezes until you tap the reset keys.
-  After 9 s a watchdog restarts the computer and costs 15 % battery.
+- **Rocket stage**: use the shield to bounce its pieces back until it breaks.
+- **Radiation upset**: steering is reversed or the camera freezes until you tap the reset keys.
+  After 15 s a watchdog restarts the computer and costs 15 % battery.
 - Each orbit has a mission with a bonus. Orbits get faster, and the ice gets smaller.
 
 ## Build
@@ -46,7 +47,7 @@ from glacial floods, fill an album of real Karakoram glaciers, and fight a dead 
 Needs `make` and the GNU Arm compiler (`arm-none-eabi-gcc`), which STM32CubeIDE also contains.
 
     make          # build/GlacierGuardian.elf and .bin
-    make test     # tests of the game rules on the PC
+    make test     # tests of the game rules and the drawing on the PC
 
 In STM32CubeIDE: *File > New > Makefile Project with Existing Code*, choose this folder and the *MCU ARM GCC* toolchain.
 

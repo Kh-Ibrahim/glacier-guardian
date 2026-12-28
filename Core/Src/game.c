@@ -5,8 +5,8 @@
  * world by dt seconds, applies the player's input and settles the
  * three budgets: battery, photo memory and hull. Between two orbits
  * the player picks one upgrade, so every mission plays differently.
- * plan_orbit() spreads the special events over an orbit, so that the
- * player never has to handle two of them at the same time.
+ * plan_orbit() gives each orbit one special event at most, and the
+ * game stops to explain every event the first time it happens.
  */
 #include "game.h"
 
@@ -15,17 +15,17 @@
 
 #define SAT_SPEED     150.0f  /* px/s                            */
 #define SHIELD_TIME   2.5f    /* seconds per use                 */
-#define FLARE_WARNING 3.5f    /* seconds to reach the shelter    */
+#define FLARE_WARNING 5.0f    /* seconds to reach the shelter    */
 #define FLARE_TIME    2.5f    /* seconds a flare lasts           */
 #define SAT_RADIUS    13.0f   /* collision circle of the body    */
 #define LEVEL_MAX     3       /* each upgrade can grow this far  */
 #define LINK_RANGE    85.0f   /* px from the ground station      */
 #define LINK_TIME     0.45f   /* seconds to send one photo       */
-#define EVENT_TIME    1.3f    /* seconds a message stays visible */
+#define EVENT_TIME    1.8f    /* seconds a message stays visible */
 #define FACT_TIME     5.0f    /* seconds an album line is shown  */
 #define NEVER         1e9f    /* place that is never reached     */
-#define LAKE_TO_LINK  450.0f  /* px from a lake to its station   */
-#define WATCHDOG_TIME 9.0f    /* seconds to type the reset keys  */
+#define LAKE_TO_LINK  420.0f  /* px from a lake to its station   */
+#define WATCHDOG_TIME 15.0f   /* seconds to type the reset keys  */
 #define BOSS_REACH    36.0f   /* collision circle of the stage   */
 #define BOSS_Y        72.0f
 
@@ -81,6 +81,12 @@ bool Game_IsDay(float w)
     return fmodf(w, ORBIT_LEN) < DAY_LEN;
 }
 
+/* the ground speed grows slowly, up to a limit */
+float Game_Speed(const Game_t *g)
+{
+    return clampf(27.0f + 1.5f * (float)(g->orbit - 1), 27, 42);
+}
+
 /* convert a position along the orbit to a row on the LCD */
 float Game_ScreenY(const Game_t *g, float w)
 {
@@ -96,6 +102,16 @@ int Game_PhotoPoints(float distance, float radius)
     return 0;
 }
 
+/* stop the game and show a card, but only the first time */
+static void explain(Game_t *g, Info_t what)
+{
+    if (g->seen >> what & 1) return;
+    g->seen |= (uint8_t)(1u << what);
+    g->info = what;
+    g->screen = GS_INFO;
+    g->time = 0.0f;
+}
+
 /* a better lens also keeps the picture sharp for longer */
 bool Game_InFocus(const Game_t *g)
 {
@@ -109,13 +125,13 @@ bool Game_InFocus(const Game_t *g)
 static void plan_orbit(Game_t *g)
 {
     float start = ORBIT_LEN * (float)(g->orbit - 1);
-    bool boss = g->orbit % 3 == 0;        /* every third orbit   */
+    /* orbit 1 is quiet; then the four events take turns */
+    int turn = g->orbit > 1 ? (g->orbit - 2) % 4 : -1;
 
-    g->next_boss_w = boss ? start + 600.0f : NEVER;
-    g->next_lake_w = !boss && g->orbit > 1 ? start + 300.0f : NEVER;
-    g->next_flare_w = !boss && g->orbit > 1 ? start + 1150.0f : NEVER;
-    if (g->orbit < 3) g->next_fault_w = NEVER;
-    else g->next_fault_w = start + (boss ? 200.0f : 760.0f);
+    g->next_lake_w = turn == 0 ? start + 260.0f : NEVER;
+    g->next_boss_w = turn == 1 ? start + 350.0f : NEVER;
+    g->next_fault_w = turn == 2 ? start + 300.0f : NEVER;
+    g->next_flare_w = turn == 3 ? start + 880.0f : NEVER;
     g->named_due = true;
 }
 
@@ -124,12 +140,12 @@ static void new_mission(Game_t *g)
     static const int first[MI_COUNT] = {4, 2, 100, 2, 1, 1};
     static const int step[MI_COUNT]  = {1, 1, 50, 1, 0, 0};
 
-    /* the first orbits teach the basic loop and the rescue */
+    /* the mission is the special event, if the orbit has one */
     if (g->orbit == 1) g->mission = MI_SEND;
-    else if (g->orbit == 2) g->mission = MI_RESCUE;
-    else if (g->orbit % 3 == 0) g->mission = MI_BOSS;
-    else g->mission = (MissionType_t)(rnd(g) % MI_BOSS);
-    g->goal = first[g->mission] + step[g->mission] * (g->orbit - 1);
+    else if (g->next_lake_w < NEVER) g->mission = MI_RESCUE;
+    else if (g->next_boss_w < NEVER) g->mission = MI_BOSS;
+    else g->mission = (MissionType_t)(rnd(g) % MI_RESCUE);
+    g->goal = first[g->mission] + step[g->mission] * (g->orbit / 3);
     g->done = 0;
 }
 
@@ -197,17 +213,18 @@ void Game_Init(Game_t *g, uint32_t seed)
 void Game_Start(Game_t *g)
 {
     int best = g->best;            /* these survive a restart */
-    uint8_t album = g->album;
+    uint8_t album = g->album, seen = g->seen;
     uint32_t rng = g->rng, count = g->event_count;
 
     Game_Init(g, rng);
     g->best = best;
     g->album = album;
+    g->seen = seen;
     g->event_count = count;
     g->battery = 80.0f;
     g->next_glacier_w = SAT_Y + 40.0f;
-    g->next_station_w = 620.0f;
-    g->next_debris_t = 3.0f;
+    g->next_station_w = 560.0f;
+    g->next_debris_t = 10.0f;
     g->next_pickup_t = 9.0f;
     plan_orbit(g);
     new_mission(g);
@@ -225,8 +242,8 @@ static Glacier_t *add_glacier(Game_t *g, float w)
         *gl = (Glacier_t){.active = true, .name = -1, .w = w};
         gl->x = rnd_range(g, 55, PLAY_W - 55);
         /* glaciers melt: they get smaller every orbit */
-        gl->r = 34.0f - 3.0f * (float)(g->orbit - 1);
-        if (gl->r < 20.0f) gl->r = 20.0f;
+        gl->r = 34.0f - 1.5f * (float)(g->orbit - 1);
+        if (gl->r < 24.0f) gl->r = 24.0f;
         gl->seed = rnd(g);
         return gl;
     }
@@ -254,14 +271,14 @@ static void start_flood(Game_t *g)
     if (!gl) return;
     gl->lake = true;
     gl->r = 34.0f;
-    g->next_glacier_w = w + 130.0f;
+    g->next_glacier_w = w + 180.0f;
     g->next_station_w = w + LAKE_TO_LINK;
-    float speed = 40.0f + 4.0f * (float)(g->orbit - 1);
     g->flood = (Flood_t){.active = true};
     g->flood.total = (w + LAKE_TO_LINK + 60.0f - g->dist) /
-                     clampf(speed, 40.0f, 80.0f);
+                     Game_Speed(g);
     g->flood.left = g->flood.total;
     set_event(g, EV_LAKE, 0);
+    explain(g, INFO_LAKE);
 }
 
 static Debris_t *add_debris(Game_t *g, float x, float y)
@@ -292,10 +309,10 @@ static void spawn_objects(Game_t *g, float dt)
             gl->urgent = rnd(g) % 4 == 0;
             float p = fmodf(w, ORBIT_LEN);
             if (g->named_due && p > 150.0f && p < DAY_LEN - 60.0f &&
-                (p > 550.0f || rnd(g) % 3 == 0))
+                (p > 450.0f || rnd(g) % 3 == 0))
                 name_glacier(g, gl);
         }
-        g->next_glacier_w += rnd_range(g, 120, 190);
+        g->next_glacier_w += rnd_range(g, 160, 230);
     }
 
     if (horizon >= g->next_station_w && !g->station.active) {
@@ -305,18 +322,19 @@ static void spawn_objects(Game_t *g, float dt)
         g->next_station_w += rnd_range(g, 600, 800);
     }
 
-    /* no new debris while the player fixes the computer, and the
-       rocket stage throws its own */
-    if (!g->fault && !g->boss.active) g->next_debris_t -= dt;
+    /* no new debris during a special event: one thing at a time */
+    if (!g->fault && !g->boss.active && !g->flood.active &&
+        g->flare_warn <= 0.0f && g->flare <= 0.0f)
+        g->next_debris_t -= dt;
     if (g->next_debris_t <= 0.0f) {
         Debris_t *d = add_debris(g, rnd_range(g, 20, PLAY_W - 20),
                                  -15.0f);
         if (d) {
-            d->vx = rnd_range(g, -25, 25);
-            d->vy = rnd_range(g, 75, 115) + 8.0f * (float)g->orbit;
+            d->vx = rnd_range(g, -15, 15);
+            d->vy = rnd_range(g, 50, 70) + 4.0f * (float)g->orbit;
         }
         /* debris becomes denser with every orbit */
-        float gap = 2.4f / (1.0f + 0.22f * (float)(g->orbit - 1));
+        float gap = 4.4f / (1.0f + 0.15f * (float)(g->orbit - 1));
         g->next_debris_t = rnd_range(g, 0.7f * gap, 1.3f * gap);
     }
 
@@ -332,8 +350,7 @@ static void spawn_objects(Game_t *g, float dt)
 
 static void move_world(Game_t *g, float dt)
 {
-    float speed = 40.0f + 4.0f * (float)(g->orbit - 1);
-    g->dist += clampf(speed, 40.0f, 80.0f) * dt;
+    g->dist += Game_Speed(g) * dt;
 
     int orbit = 1 + (int)(g->dist / ORBIT_LEN);
     if (orbit != g->orbit) {
@@ -362,11 +379,12 @@ static void move_world(Game_t *g, float dt)
         d->rot += 2.5f * dt;
         if (d->x < 10 || d->x > PLAY_W - 10) d->vx = -d->vx;
         d->x = clampf(d->x, 10, PLAY_W - 10);
+        if (d->y > 50.0f && !g->boss.active) explain(g, INFO_DEBRIS);
         if (d->y > PLAY_H + 15 || d->y < -40) d->active = false;
     }
 
     if (g->pickup.active) {
-        g->pickup.y += 65.0f * dt;
+        g->pickup.y += 45.0f * dt;
         if (g->pickup.y > PLAY_H + 12) g->pickup.active = false;
     }
 }
@@ -523,6 +541,8 @@ static void downlink(Game_t *g, float dt)
     set_event(g, EV_SENT, points);
     progress(g, MI_SEND, points > 0 ? 1 : 0);
     progress(g, MI_POINTS, points);
+    /* the basics are learned: time for the focus shot */
+    if (g->photos_sent == 3) explain(g, INFO_FOCUS);
 }
 
 static void update_power(Game_t *g, float dt)
@@ -599,11 +619,12 @@ static void update_boss(Game_t *g, float dt)
     if (!b->active) {
         if (g->dist < g->next_boss_w || g->fault) return;
         g->next_boss_w = NEVER;
-        int hp = g->orbit < 12 ? 2 + g->orbit / 3 : 6;
+        int hp = g->orbit < 16 ? 2 + (g->orbit + 1) / 4 : 6;
         *b = (Boss_t){.active = true, .x = PLAY_W / 2, .y = -60,
                       .throw_t = 3.0f,
                       .hp = hp, .hp_max = hp};
         set_event(g, EV_BOSS, 0);
+        explain(g, INFO_BOSS);
         return;
     }
     b->t += dt;
@@ -615,12 +636,12 @@ static void update_boss(Game_t *g, float dt)
     b->throw_t -= dt;
     if (b->throw_t > 0.0f) return;
     /* the first stage is slow, later ones throw faster */
-    float gap = g->orbit < 9 ? 2.6f - 0.2f * (float)g->orbit : 1.0f;
+    float gap = g->orbit < 16 ? 3.2f - 0.12f * (float)g->orbit : 1.4f;
     b->throw_t = rnd_range(g, 0.8f * gap, 1.2f * gap);
     Debris_t *d = add_debris(g, b->x, b->y + 20.0f);
     if (!d) return;
     /* aim at the place where the satellite is now */
-    d->vy = 75.0f + 6.0f * (float)g->orbit;
+    d->vy = 62.0f + 3.0f * (float)g->orbit;
     d->vx = (g->sat_x - b->x) * d->vy / (SAT_Y - d->y);
     d->r = 9.0f;
 }
@@ -654,7 +675,7 @@ static void update_bounced(Game_t *g)
         b->active = false;
         g->bosses++;
         g->shake = 0.6f;
-        int bonus = 200 + 50 * (g->orbit / 3 - 1);
+        int bonus = 200 + 50 * ((g->orbit + 1) / 4 - 1);
         g->score += bonus;
         g->battery = clampf(g->battery + 30.0f, 0, 100);
         for (int k = 0; k < 4; k++)
@@ -679,6 +700,7 @@ static void start_fault(Game_t *g)
     }
     g->focus = 0.0f;
     set_event(g, EV_FAULT, g->fault);
+    explain(g, INFO_FAULT);
 }
 
 static void update_fault(Game_t *g, const GameInput_t *in, float dt)
@@ -720,6 +742,7 @@ static void update_flare(Game_t *g, float dt)
         g->flare_warn = FLARE_WARNING;
         g->flare_x = rnd_range(g, 80, PLAY_W - 80);
         set_event(g, EV_FLARE, 0);
+        explain(g, INFO_FLARE);
     }
     if (g->flare_warn > 0.0f) {
         g->flare_warn -= dt;
@@ -786,7 +809,7 @@ static void check_collisions(Game_t *g, float dt)
             progress(g, MI_RECYCLE, 1);
         } else if (g->invuln <= 0.0f) {
             d->active = false;
-            g->invuln = 1.5f;
+            g->invuln = 3.0f;
             g->combo = 0;
             g->shake = 0.4f;
             add_fx(g, FX_BREAK, d->x, d->y, 0);
@@ -811,6 +834,10 @@ void Game_Update(Game_t *g, const GameInput_t *in, float dt)
         if (tap) Game_Start(g);
         return;
     }
+    if (g->screen == GS_INFO) {
+        if (tap) g->screen = GS_PLAY;
+        return;
+    }
     if (g->screen == GS_UPGRADE) {
         for (int i = 0; tap && i < 3; i++)
             if (in->tap_x >= CARD_X(i) &&
@@ -833,7 +860,7 @@ void Game_Update(Game_t *g, const GameInput_t *in, float dt)
         if (g->fx[i].left > 0.0f) g->fx[i].left -= dt;
 
     move_world(g, dt);
-    if (g->screen != GS_PLAY) return;     /* the orbit is done */
+    if (g->screen != GS_PLAY) return;     /* a menu has opened */
     spawn_objects(g, dt);
     steer(g, in, dt);
     camera(g, in, dt);

@@ -25,6 +25,7 @@ static Game_t fresh(void)
     Game_Start(&g);
     g.next_glacier_w = g.next_station_w = g.next_flare_w = 1e9f;
     g.next_lake_w = g.next_fault_w = g.next_boss_w = 1e9f;
+    g.seen = 0xFF;                         /* no explanation cards */
     g.next_debris_t = g.next_pickup_t = 1e9f;
     return g;
 }
@@ -105,17 +106,17 @@ int main(void)
 
     /* focus shot */
     g = fresh();
-    add_glacier(&g, g.sat_x, g.dist + 26);
-    shoot(&g, 0.64f);
+    add_glacier(&g, g.sat_x, g.dist + 20);
+    shoot(&g, 0.80f);
     check("a focus shot of centred ice stores 40 points",
           g.mem_used == 1 && g.mem[0] == 40 && g.event == EV_SHARP);
     g = fresh();
-    add_glacier(&g, g.sat_x + 22, g.dist + 26);
-    shoot(&g, 0.64f);
+    add_glacier(&g, g.sat_x + 22, g.dist + 20);
+    shoot(&g, 0.80f);
     check("a focus shot is perfect even when not centred", g.mem[0] == 30);
     g = fresh();
     add_glacier(&g, g.sat_x, g.dist + 44);
-    shoot(&g, 1.3f);
+    shoot(&g, 1.8f);
     check("holding too long gives a blurred 10 points",
           g.mem_used == 1 && g.mem[0] == 10);
 
@@ -149,7 +150,7 @@ int main(void)
     run(&g, none, 4.0f);
     printf("     after 4 s from 50 %%: day %.1f %%, night %.1f %%\n", day, g.battery);
     check("battery charges by day and drains by night",
-          fabsf(day - 61.2f) < 0.2f && fabsf(g.battery - 41.2f) < 0.2f);
+          fabsf(day - 58.4f) < 0.2f && fabsf(g.battery - 44.0f) < 0.2f);
     g = fresh(); g.battery = 9.9f; g.dist = DAY_LEN + 10;
     run(&g, none, 0.1f);
     check("safe mode starts below 10 %", g.safe_mode);
@@ -215,13 +216,13 @@ int main(void)
           g.villages == 1 && g.score == 150 && !g.flood.active);
     g = fresh();
     g.next_lake_w = g.dist + 100;
-    run(&g, none, 5.0f);
+    run(&g, none, 8.0f);
     check("a lake without a photo floods the village",
           g.floods == 1 && g.villages == 0);
 
     /* rocket stage */
     g = fresh();
-    g.orbit = 3; g.dist = 2 * ORBIT_LEN + 600;
+    g.orbit = 3; g.dist = 2 * ORBIT_LEN + 350;
     g.next_boss_w = g.dist;
     run(&g, none, 0.02f);
     check("the rocket stage arrives", g.boss.active && g.boss.hp == 3);
@@ -267,14 +268,32 @@ int main(void)
     key.tap_x = KEY_X((g.code[1] + 1) % KEY_COUNT) + 5;
     run(&g, key, 0.02f);
     check("a wrong key starts the sequence again", one && g.code_pos == 0);
-    run(&g, none, 9.1f);
+    run(&g, none, 15.1f);
     check("without help the watchdog restarts the computer",
           g.fault == FT_NONE && g.screen == GS_PLAY);
+
+    /* explanation cards */
+    g = fresh();
+    g.seen = 0;
+    g.next_fault_w = g.dist;
+    run(&g, none, 0.02f);
+    bool stopped = g.screen == GS_INFO;
+    float left = g.fault_left;
+    run(&g, none, 3.0f);
+    check("a new event stops the game and shows a card",
+          stopped && g.info == INFO_FAULT && g.fault_left == left);
+    run(&g, tap, 0.02f);
+    check("a tap continues the game", g.screen == GS_PLAY);
+    g.fault = FT_NONE;
+    g.next_fault_w = g.dist;
+    run(&g, none, 0.02f);
+    check("the same card is not shown again", g.screen == GS_PLAY);
 
     /* events of one orbit never overlap: fly 12 orbits untouched */
     g = fresh();
     Game_Start(&g);
     bool clash = false;
+    g.seen = 0xFF;
     while (g.orbit < 12) {
         GameInput_t pick = {.tap = true, .tap_x = CARD_X(0) + 5,
                             .tap_y = CARD_Y + 5};

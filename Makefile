@@ -49,6 +49,9 @@ test:
 	@mkdir -p build
 	gcc -std=gnu11 -Wall -Wextra -ICore/Inc Tests/test_game.c Core/Src/game.c -lm -o build/test_game
 	./build/test_game
+	gcc -O1 -std=gnu11 -Wall -Wextra -ICore/Inc -IUtilities/Fonts Tests/test_draw.c Core/Src/game.c \
+	  Core/Src/render.c Core/Src/gfx.c $(foreach n,8 12 16 20 24,Utilities/Fonts/font$(n).c) -lm -o build/test_draw
+	./build/test_draw
 clean:
 	rm -rf build
 -include $(OBJ:.o=.d)

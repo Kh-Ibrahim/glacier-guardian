@@ -18,8 +18,8 @@
 #define SAT_MARGIN    30
 
 /* ---- Orbit: distances are pixels flown over the ground ------ */
-#define ORBIT_LEN     1600    /* one orbit                       */
-#define DAY_LEN       1000    /* first part of an orbit is sunlit */
+#define ORBIT_LEN     1300    /* one orbit                       */
+#define DAY_LEN       850     /* first part of an orbit is sunlit */
 
 /* ---- Object pools and resources ----------------------------- */
 #define MAX_GLACIERS  5
@@ -32,9 +32,9 @@
 #define NAMED_COUNT   6       /* real glaciers in the album      */
 
 /* ---- Focus shot: seconds that PHOTO is held ----------------- */
-#define FOCUS_FROM    0.50f   /* the picture is sharp from here  */
-#define FOCUS_TO      0.80f   /* ... to here                     */
-#define FOCUS_LATE    1.10f   /* the camera fires by itself      */
+#define FOCUS_FROM    0.60f   /* the picture is sharp from here  */
+#define FOCUS_TO      1.10f   /* ... to here                     */
+#define FOCUS_LATE    1.60f   /* the camera fires by itself      */
 
 /* ---- Reset keys shown while the computer is upset ----------- */
 #define KEY_COUNT     4
@@ -51,17 +51,21 @@
 #define CARD_X(i)     (12 + (i) * 156)
 
 /* ---- Power budget (percent, or percent per second) ---------- */
-#define P_SOLAR       5.0f    /* solar panels, sunlight only     */
-#define P_IDLE        2.2f    /* onboard computer, always        */
-#define P_STEER       1.5f    /* while the satellite is moving   */
-#define P_DOWNLINK    3.0f    /* while the radio is sending      */
+#define P_SOLAR       3.6f    /* solar panels, sunlight only     */
+#define P_IDLE        1.5f    /* onboard computer, always        */
+#define P_STEER       1.0f    /* while the satellite is moving   */
+#define P_DOWNLINK    2.0f    /* while the radio is sending      */
 #define P_PHOTO       6.0f    /* one photo                       */
 #define P_SHIELD      10.0f   /* one use of the shield           */
 #define P_FLARE       14.0f   /* hit by a solar flare            */
 #define SAFE_ENTER    10.0f   /* enter safe mode below this      */
 #define SAFE_EXIT     25.0f   /* leave safe mode above this      */
 
-typedef enum { GS_TITLE, GS_PLAY, GS_UPGRADE, GS_OVER } GameScreen_t;
+typedef enum { GS_TITLE, GS_PLAY, GS_UPGRADE, GS_OVER,
+               GS_INFO } GameScreen_t;
+/* The game stops and explains each of these the first time */
+typedef enum { INFO_DEBRIS, INFO_LAKE, INFO_BOSS, INFO_FAULT,
+               INFO_FLARE, INFO_FOCUS } Info_t;
 typedef enum { END_NONE, END_BATTERY, END_HULL } EndCause_t;
 
 /* Last thing that happened; the display turns it into a message */
@@ -179,6 +183,8 @@ typedef struct {
     uint32_t event_count;     /* tells the sound code of news    */
     bool     photo_was;
     float    focus;           /* seconds that PHOTO is held      */
+    Info_t   info;            /* the card on screen now          */
+    uint8_t  seen;            /* one bit for each card shown     */
     uint8_t  album;           /* one bit for each real glacier   */
     int      fact;            /* album line on screen            */
     float    fact_left;
@@ -207,6 +213,7 @@ void  Game_Start(Game_t *g);
 void  Game_Update(Game_t *g, const GameInput_t *in, float dt);
 
 bool  Game_IsDay(float w);              /* is this place sunlit? */
+float Game_Speed(const Game_t *g);        /* ground, in px/s   */
 float Game_ScreenY(const Game_t *g, float w);
 int   Game_PhotoPoints(float distance, float radius);
 bool  Game_InFocus(const Game_t *g);     /* release PHOTO now?    */

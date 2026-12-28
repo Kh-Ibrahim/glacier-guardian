@@ -117,8 +117,12 @@ uint16_t Gfx_Dim(uint16_t c) { return (c >> 1) & 0x7BEF; }
 /* darken an area, used behind the title and mission reports */
 void Gfx_Shade(int x, int y, int w, int h)
 {
-    for (int j = y; j < y + h; j++)
-        for (int i = x; i < x + w; i++) {
+    int x1 = x + w < clip_x1 ? x + w : clip_x1;
+    int y1 = y + h < LCD_H ? y + h : LCD_H;
+    if (x < clip_x0) x = clip_x0;
+    if (y < 0) y = 0;
+    for (int j = y; j < y1; j++)
+        for (int i = x; i < x1; i++) {
             uint16_t *p = &fb[j * LCD_W + i];
             *p = (*p >> 2) & 0x39E7;
         }
