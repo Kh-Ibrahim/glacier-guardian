@@ -64,7 +64,7 @@ the results in the report (see `Simulation/README.md`).
 
 | Folder | Content |
 |---|---|
-| `Core` | Game code: `game.c` rules, `earth.c` ground map, `render.c` and `gfx.c` drawing, `sound.c` sound, `app_tasks.c` FreeRTOS tasks, `board.c` hardware |
+| `Core` | Game code: `game.c` rules, `render.c` and `gfx.c` drawing, `sound.c` sound, `app_tasks.c` FreeRTOS tasks, `board.c` hardware |
 | `Tests` | Rule tests for the PC |
 | `Simulation` | Board model, scripts and results of the simulated runs |
 | `Release` | Ready-made firmware |

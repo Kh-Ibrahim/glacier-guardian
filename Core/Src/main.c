@@ -5,20 +5,13 @@
  */
 #include "app_tasks.h"
 #include "board.h"
-#include "earth.h"
 #include "render.h"
-
-static void show_progress(int percent)
-{
-    Render_Loading(Board_FrameBuffer(0), percent);
-}
 
 int main(void)
 {
     Board_Init();
     Board_Print("\r\nGlacier Guardian, building the ground map...\r\n");
-    show_progress(0);
-    Earth_Build(Board_MapMemory(), show_progress);
+    Render_BuildMaps(Board_MapMemory());
     Board_Print("ready\r\n");
     App_Start();
     for (;;) {}
